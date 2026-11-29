@@ -11,6 +11,9 @@ shc_06_fixes.py - 追加の修正 (ShuiCast)。05 の後に適用する
   7. 一覧        起動・追加・削除・並び替えの直後にチェックと各列を表示する
   8. Mount      Mount 列を設定の値で埋める
   9. コピー      右クリックメニュー Copy でエンコーダー設定を複製する
+  10. ログ名      標準のログ名は番号に追従。コピー先の独自の名前は末尾に番号
+  11. 録音先      フォルダがなければ作る。開けない時は画面に REC ERROR
+  12. 0秒録音     音声データを送る時にだけ録音ファイルを開く
 
 使い方:  python tools/shc_06_fixes.py trunk
 冪等。アンカーが見つからなければエラーで停止。
@@ -168,7 +171,7 @@ def fix_meter(t):
 
 
 COPY_NAMES = {"@COUNT@": "gMain.GetNumEncoders()", "@ENC@": "gEncoders", "@NAME@": "m_ServName", "@CFG@": "m_ConfigFileName",
-              "@DEFCFG@": "shuicast", "@WRITE@": "gEncoders[n]->WriteConfigFile()", "@INIT@": "shuicast_init"}
+              "@DEFCFG@": "shuicast", "@LOG@": "m_LogFile", "@SETLOG@": "gEncoders[n]->SetLogFile(logName)", "@WRITE@": "gEncoders[n]->WriteConfigFile()", "@INIT@": "shuicast_init"}
 
 # エンコーダー設定のコピー (右クリックメニュー Copy)
 COPY_ID = 40090
@@ -299,10 +302,190 @@ def fix_copy_rc(t):
                     lambda m: m.group(0) + m.group(1) + 'MENUITEM "Copy",                        ID_POPUP_COPY\n', "copy menu")
 
 
-patch_file("shuicast/MainWindow.cpp", lambda t: fix_copy_cpp(fix_list(fix_mount(fix_meter(t)))))
+HELPERS_CODE = r"""/* @TAG@: logname: a log name in the standard form "<folder>\<prefix>_<number>" follows the encoder number
+ * (delete, move and copy change the number). Any other name is a name the user chose and is kept. */
+static void acFollowLogName(char *name, int size, const char *defName, int number) {
+	int		stem = (int) strlen(defName);
+	int		k = stem;
+	char	out[1100] = "";
+
+	while (k > 0 && defName[k - 1] >= '0' && defName[k - 1] <= '9') {
+		k--;
+	}
+	if (k < stem && k > 0 && defName[k - 1] == '_') {
+		stem = k - 1;	/* drop "_<number>" */
+	}
+	if (number < 1 || stem <= 0 || strncmp(name, defName, stem) != 0 || name[stem] != '_' || name[stem + 1] == '\000') {
+		return;
+	}
+	for (k = stem + 1; name[k] != '\000'; k++) {
+		if (name[k] < '0' || name[k] > '9') {
+			return;
+		}
+	}
+	_snprintf(out, sizeof(out) - 1, "%.*s_%d", stem, defName, number);
+	strncpy(name, out, size - 1);
+	name[size - 1] = '\000';
+}
+
+/* @TAG@: recdir: create the recording folder (and its parents). Failures show up when the file is opened */
+static void acMakeDirs(const char *dir) {
+	char	path[1100] = "";
+	int		i;
+
+	if (dir[0] == '\000') {
+		return;
+	}
+	strncpy(path, dir, sizeof(path) - 1);
+	for (i = 0; path[i] != '\000'; i++) {
+		if (IsDBCSLeadByte((BYTE) path[i]) && path[i + 1] != '\000') {
+			i++;	/* the second byte of a Shift_JIS character may look like a backslash */
+			continue;
+		}
+		if ((path[i] == '\\' || path[i] == '/') && i > 0 && path[i - 1] != ':') {
+			char	c = path[i];
+
+			path[i] = '\000';
+			CreateDirectoryA(path, NULL);
+			path[i] = c;
+		}
+	}
+	CreateDirectoryA(path, NULL);
+}
+
+"""
+
+# コピー先: 自分で付けたログ名は末尾に番号を付ける (標準の名前は番号に追従する)
+COPYLOG_FUNC = r"""/* @TAG@: copylog: a log name the user chose gets the number of the copy, so that two encoders do not share a file */
+static void MakeCopyLogName(const char *name, char *out, int outSize, int self) {
+	int		k;
+
+	for (k = self + 1; k <= self + 1 + MAX_ENCODERS; k++) {
+		char	suffix[32] = "";
+		int		len = 0;
+		int		limit;
+		int		used = 0;
+		int		i;
+
+		sprintf(suffix, "_%d", k);
+		limit = ((outSize - 1 < 255) ? outSize - 1 : 255) - (int) strlen(suffix);
+		while (name[len] != '\000') {
+			int step = (IsDBCSLeadByte((BYTE) name[len]) && name[len + 1] != '\000') ? 2 : 1;
+
+			if (len + step > limit) {
+				break;
+			}
+			len += step;
+		}
+		memcpy(out, name, len);
+		strcpy(out + len, suffix);
+		for (i = 0; i < @COUNT@ && i < MAX_ENCODERS; i++) {
+			if (i != self && @ENC@[i] != NULL && _stricmp(@ENC@[i]->@LOG@, out) == 0) {
+				used = 1;
+			}
+		}
+		if (!used) {
+			break;
+		}
+	}
+}
+
+"""
+
+
+def fix_copy_log(t):
+    mark = TAG + ": copylog"
+    if mark in t:
+        return t
+    func = COPYLOG_FUNC.replace("@TAG@", TAG)
+    call = (
+        "\t/* @TAG@: copylog */\n"
+        "\t{\n"
+        "\t\tchar\tstandard[1100] = \"\";\n"
+        "\t\tchar\tlogName[1100] = \"\";\n\n"
+        "\t\t_snprintf(standard, sizeof(standard) - 1, \"%s\\\\%s_%d\", currentConfigDir, logPrefix, n + 1);\n"
+        "\t\tif (@ENC@[n]->@LOG@[0] != '\\000' && _stricmp(@ENC@[n]->@LOG@, standard) != 0) {\n"
+        "\t\t\tMakeCopyLogName(@ENC@[n]->@LOG@, logName, sizeof(@ENC@[n]->@LOG@), n);\n"
+        "\t\t\t@SETLOG@;\n"
+        "\t\t}\n"
+        "\t}\n"
+    ).replace("@TAG@", TAG)
+    for k, v in COPY_NAMES.items():
+        func = func.replace(k, v)
+        call = call.replace(k, v)
+    t = sub_once(t, r"(?m)^/\* [a-z]+_fixes: copy: add a copy of the selected encoder", lambda m: func + m.group(0), "copy log function")
+    return sub_once(t, r"(?m)^(?=\tMakeCopyName\()", lambda m: call, "copy log call")
+
+
+# 録音: 音声データを送る時にだけファイルを開く / 保存先を作る / 失敗は画面に表示
+def fix_record(t):
+    mark = TAG + ": recdir"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^[ \t]*if \( m_SaveDirectoryFlag && !m_SaveFilePtr \) OpenArchiveFile\(\);\n",
+                 lambda m: "    // " + TAG + ": zerorec: not for the login data, so a failed connection leaves no empty file\n"
+                 "    if ( m_SaveDirectoryFlag && !m_SaveFilePtr && type == CODEC_TYPE ) OpenArchiveFile();\n", "open on audio only")
+    t = sub_once(t, r"(?m)^([ \t]*)m_SaveFilePtr = fopen\( outFilename, \"wb\" \);\n",
+                 lambda m: m.group(1) + "acMakeDirs( m_SaveDirectory );   // " + mark + "\n" + m.group(0) + m.group(1) + "if ( m_SaveFilePtr ) m_RecError = 0;\n", "make folder")
+    t = sub_once(t, r"(?m)^[ \t]*LogMessage\( LOG_ERROR, \"Cannot open %s\", outputFile \);\n",
+                 lambda m: "        if ( !m_RecError )   // report once, not for every block of data\n"
+                 "        {\n"
+                 "            LogMessage( LOG_ERROR, \"Cannot open %s\", outFilename );\n"
+                 "            m_RecError = 1;\n"
+                 "            SetServerStatus( \"REC ERROR (check Save Directory)\" );\n"
+                 "        }\n", "open failure")
+    t = sub_once(t, r"(?m)^void CEncoder::CloseArchiveFile \(\)\n\{\n",
+                 lambda m: m.group(0) + "    m_RecError = 0;\n", "close resets error")
+    code = HELPERS_CODE.replace("@TAG@", TAG)
+    t = sub_once(t, r"(?m)^void CEncoder::OpenArchiveFile \(\)\n", lambda m: code + m.group(0), "helpers")
+    t = sub_once(t, r"(?m)^void CEncoder::SetLogFile\s*\( char_t \*logFile \)\n\{\n",
+                 lambda m: m.group(0) + "    if ( m_LogFilePtr && strcmp( m_LogFile, logFile ) != 0 )   // " + TAG + ": logname\n"
+                 "    {\n        fclose( m_LogFilePtr );\n        m_LogFilePtr = NULL;\n    }\n", "SetLogFile")
+    return sub_once(
+        t,
+        r"(?m)^[ \t]*GetConfigVariable\( gAppName, \"LogFile\", defaultLogFileName, m_LogFile, sizeof\( m_LogFile \), desc \);\n[ \t]*SetLogFile\( m_LogFile \);\n",
+        lambda m: "    {   // " + TAG + ": logname\n"
+        "        char_t oldLog[1100] = \"\";\n"
+        "        strncpy( oldLog, m_LogFile, sizeof( oldLog ) - 1 );\n"
+        "    " + m.group(0).strip().replace("\n", "\n    ").join(["    ", "\n"]) +
+        "        acFollowLogName( m_LogFile, sizeof( m_LogFile ), defaultLogFileName, encoderNumber );\n"
+        "        if ( m_LogFilePtr && strcmp( oldLog, m_LogFile ) != 0 )\n"
+        "        {\n            fclose( m_LogFilePtr );   // the next message opens the file of the new name\n            m_LogFilePtr = NULL;\n        }\n"
+        "    }\n",
+        "log name",
+    )
+
+
+def fix_record_h(t):
+    mark = TAG + ": recdir"
+    if mark in t:
+        return t
+    return sub_once(t, r"(?m)^([ \t]*)char_t[ \t]+m_ServName\[1024\][^\n]*\n",
+                    lambda m: m.group(0) + "public:  // " + mark + "\n" + m.group(1) + "int                   m_RecError                = 0;   // the recording file could not be opened\n", "rec member")
+
+
+def fix_record_ui(t):
+    mark = TAG + ": recshow"
+    if mark in t:
+        return t
+    return sub_once(
+        t,
+        r"(?m)^([ \t]*)outputStatusCallback\( enc, kBPSstr, FILE_LINE, false \);\n",
+        lambda m: m.group(1) + "if ( gEncoders[enc_index]->m_SaveDirectoryFlag && gEncoders[enc_index]->m_RecError )   // " + mark + "\n"
+        + m.group(1) + "{\n"
+        + m.group(1) + "    char tmp[255] = \"\";\n"
+        + m.group(1) + "    _snprintf( tmp, sizeof( tmp ) - 1, \"REC ERROR %s\", kBPSstr );\n"
+        + m.group(1) + "    strcpy( kBPSstr, tmp );\n"
+        + m.group(1) + "}\n" + m.group(0),
+        "rec error display",
+    )
+
+
+patch_file("shuicast/MainWindow.cpp", lambda t: fix_record_ui(fix_copy_log(fix_copy_cpp(fix_list(fix_mount(fix_meter(t)))))))
 patch_file("shuicast/MainWindow.h", fix_copy_h)
 patch_file("shuicast/resource.h", fix_copy_res)
 patch_file("shuicast/shuicast.rc", fix_copy_rc)
 patch_file("shuicast/BasicSettings.cpp", fix_comment)
-patch_file("libshuicast/libshuicast.cpp", lambda t: fix_ini_path(fix_release(fix_fifo(fix_cert(t)))))
+patch_file("libshuicast/libshuicast.cpp", lambda t: fix_record(fix_ini_path(fix_release(fix_fifo(fix_cert(t))))))
+patch_file("libshuicast/libshuicast.h", fix_record_h)
 print(TAG + ": done")

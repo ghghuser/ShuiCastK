@@ -7,6 +7,9 @@ shc_06_fixes.py - 追加の修正 (ShuiCast)。05 の後に適用する
   3. AAC        一時バッファを広げ、上限を超えて書かない
   4. AAC+       エンコーダー削除時に、DLL を解放する前に部品を解放する
   5. AAC+       設定フォルダのパスが長くても ini のパスがあふれない
+  6. メーター    起動時、メーターの準備前に録音の音量を渡さない
+  7. 一覧        起動・追加・削除・並び替えの直後にチェックと各列を表示する
+  8. Mount      Mount 列を設定の値で埋める
 
 使い方:  python tools/shc_06_fixes.py trunk
 冪等。アンカーが見つからなければエラーで停止。
@@ -104,6 +107,64 @@ def fix_ini_path(t):
     )
 
 
+# 一覧: 起動・追加・削除・並び替えの直後に、チェックと各列を埋める (1秒のタイマーを待たない)
+def fix_list(t):
+    mark = TAG + ": list"
+    if mark in t:
+        return t
+
+    def call(m):
+        return m.group(1) + "UpdateExtraColumns();   /* " + mark + " */\n"
+
+    # startup
+    t = sub_once(t, r"shuicast_init\(\s*gEncoders\[i\]\s*\);\n[ \t]*\}\n(?=\s*int\s+count = 0;)",
+                 lambda m: m.group(0) + "\n    UpdateExtraColumns();   /* " + mark + " */\n", "list startup")
+    # add
+    t = sub_once(t, r"(?m)^([ \t]*)shuicast_init\(\s*gEncoders\[orig_index\]\s*\);\n",
+                 lambda m: m.group(0) + call(m), "list add")
+    # delete
+    t = sub_once(t, r"(?m)^([ \t]*)gMain\.DecNumEncoders\(\);[^\n]*\n[ \t]*for\s*\([^\n]*\n(?:[ \t]*\{\n)?[ \t]*shuicast_init\(\s*gEncoders\[i\]\s*\);\n[ \t]*\}\n",
+                 lambda m: m.group(0) + call(m), "list delete")
+    # move up / down
+    return sub_once(t, r"(?m)^([ \t]*)(?=m_Encoders\.SetItemState\(b, LVIS_SELECTED)",
+                    lambda m: m.group(1) + "UpdateExtraColumns();   /* " + mark + " */\n" + m.group(1), "list move")
+
+
+# Mount 列も、ほかの列と同じように設定の値で埋める (状態の通知が来るまで空欄だった)
+def fix_mount(t):
+    mark = TAG + ": mount"
+    if mark in t:
+        return t
+    return sub_once(
+        t,
+        r"(void CMainWindow::UpdateExtraColumns\(\) \{\n(?:[^\n}]*\n)*?[ \t]*if \(gEncoders\[i\] == NULL\) \{\n[ \t]*continue;\n[ \t]*\}\n)",
+        lambda m: m.group(1) + "\t\tif (m_Encoders.GetItemText(i, 2) != gEncoders[i]->m_Mountpoint) {   /* " + mark + " */\n"
+        "\t\t\tm_Encoders.SetItemText(i, 2, gEncoders[i]->m_Mountpoint);\n\t\t}\n",
+        "mount column",
+    )
+
+
+# メーターの準備ができるまで、録音の音量をメーターに渡さない
+def fix_meter(t):
+    mark = TAG + ": meter"
+    if mark in t:
+        return t
+    t = sub_once(
+        t,
+        r"(?m)^void CMainWindow::UpdatePeak\s*\([^\n]*\)\n\{\n",
+        lambda m: "/* " + mark + ": recording starts before the level meter is created */\n"
+        "static volatile LONG\ts_peakReady = 0;\n\n" + m.group(0) + "    if ( !s_peakReady ) return;\n",
+        "meter guard",
+    )
+    return sub_once(
+        t,
+        r"(?m)^([ \t]*)s_meterReady = true;\n",
+        lambda m: m.group(0) + m.group(1) + "InterlockedExchange( &s_peakReady, 1 );   // " + mark + "\n",
+        "meter ready",
+    )
+
+
+patch_file("shuicast/MainWindow.cpp", lambda t: fix_list(fix_mount(fix_meter(t))))
 patch_file("shuicast/BasicSettings.cpp", fix_comment)
 patch_file("libshuicast/libshuicast.cpp", lambda t: fix_ini_path(fix_release(fix_fifo(fix_cert(t)))))
 print(TAG + ": done")

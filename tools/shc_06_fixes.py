@@ -14,6 +14,8 @@ shc_06_fixes.py - 追加の修正 (ShuiCast)。05 の後に適用する
   10. ログ名      標準のログ名は番号に追従。コピー先の独自の名前は末尾に番号
   11. 録音先      フォルダがなければ作る。開けない時は画面に REC ERROR
   12. 0秒録音     音声データを送る時にだけ録音ファイルを開く
+  13. 返事の確認   Icecast2 の接続の返事 (200 OK) を確認してから接続成功にする
+  14. 再接続の上限 自動再接続は 180 回まで。残り回数を状態欄に表示
 
 使い方:  python tools/shc_06_fixes.py trunk
 冪等。アンカーが見つからなければエラーで停止。
@@ -481,11 +483,101 @@ def fix_record_ui(t):
     )
 
 
-patch_file("shuicast/MainWindow.cpp", lambda t: fix_record_ui(fix_copy_log(fix_copy_cpp(fix_list(fix_mount(fix_meter(t)))))))
+REPLY_CODE = r"""/* @TAG@: reply: Icecast2 answers SOURCE with "HTTP/1.x 200 OK" when it accepts the connection.
+   Wait for that answer (the socket has a 10 second receive timeout). 1 = accepted. */
+static int acIcecast2Reply(SOCKET s, char *status, int statusSize) {
+	char	reply[2048];
+	char	line[128];
+	int		len = 0;
+	int		i = 0;
+	DWORD	start = GetTickCount();
+	const char	*p;
+
+	reply[0] = '\000';
+	while (len < (int) sizeof(reply) - 1) {
+		int		n = tlsc_recv(s, reply + len, (int) sizeof(reply) - 1 - len, 0);
+
+		if (n <= 0) {
+			break;
+		}
+		len += n;
+		reply[len] = '\000';
+		if (strstr(reply, "\r\n\r\n") || strstr(reply, "\n\n") || GetTickCount() - start >= 10000) {
+			break;
+		}
+	}
+
+	while (i < (int) sizeof(line) - 1 && reply[i] != '\000' && reply[i] != '\r' && reply[i] != '\n') {
+		line[i] = (reply[i] >= 32 && reply[i] < 127) ? reply[i] : '?';
+		i++;
+	}
+	line[i] = '\000';
+
+	if (!strncmp(line, "OK", 2)) {
+		return 1;
+	}
+	p = strchr(line, ' ');
+	if (!strncmp(line, "HTTP/", 5) && p != NULL && !strncmp(p + 1, "200", 3)) {
+		return 1;
+	}
+	if (line[0] == '\000') {
+		_snprintf(status, statusSize - 1, "No reply from server");
+	}
+	else {
+		_snprintf(status, statusSize - 1, "Server refused: %s", line);
+	}
+	status[statusSize - 1] = '\000';
+	return 0;
+}
+
+"""
+
+
+def fix_reply(t):
+    mark = TAG + ": reply"
+    if mark in t:
+        return t
+    code = REPLY_CODE.replace("@TAG@", TAG)
+    t = sub_once(t, r"(?m)^int CEncoder::ConnectToServer ?\(\)\n", lambda m: code + m.group(0), "reply helper")
+    return sub_once(
+        t,
+        r"(?m)^[ \t]*SendToServer\( m_SCSocket, contentString, strlen\( contentString \), HEADER_TYPE \);\n",
+        lambda m: m.group(0) +
+        '\n'
+        '    if ( m_ServerType == SERVER_ICECAST2 )   // shuicast_fixes: reply\n'
+        '    {\n'
+        '        char reason[160] = "";\n'
+        '        if ( !acIcecast2Reply( m_SCSocket, reason, sizeof( reason ) ) )\n'
+        '        {\n'
+        '            SetServerStatus( reason );\n'
+        '            tlsc_close( m_SCSocket );\n'
+        '            m_SCSocket = 0;\n'
+        '            return 0;\n'
+        '        }\n'
+        '    }\n'
+        ,
+        "reply check",
+    )
+
+
+def fix_retry(t):
+    mark = TAG + ": retry"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^static volatile LONG s_connCancel\[MAX_ENCODERS\];[^\n]*\n", lambda m: m.group(0) + '#define AC_MAX_RETRY 180   /* shuicast_fixes: retry: automatic reconnects before giving up */\nstatic volatile LONG s_retryCount[MAX_ENCODERS]; /* automatic reconnects since the last success or manual connect */\n', 'retry counter')
+    t = sub_once(t, r"(?m)^([ \t]*)gEncoders\[i\]->m_ForcedDisconnect = false;\n(?=[ \t]*InterlockedIncrement\(&s_connThreads\);)", lambda m: m.group(0) + m.group(1) + 'if (i < MAX_ENCODERS) {\n' + m.group(1) + '    InterlockedIncrement(&s_retryCount[i]);\n' + m.group(1) + '}\n', 'retry count')
+    t = sub_once(t, r"(?m)^([ \t]*)(w?sprintf)\( ?buf, \"Connecting in %d seconds\", timeout - timediff ?\);\n", lambda m: m.group(1) + m.group(2) + '(buf, "Connecting in %d seconds (%d/%d)", (int)(timeout - timediff), (int)(i < MAX_ENCODERS ? s_retryCount[i] + 1 : 1), AC_MAX_RETRY);\n', 'retry countdown')
+    t = sub_once(t, r"\t\telse if \(!ret\) \{\n\t\t\tgEncoders\[i\]->m_ForcedDisconnect = true;\n\t\t\}\n", lambda m: '\t\telse if (!ret) {\n\t\t\tif (s_retryCount[i] >= AC_MAX_RETRY) {\t/* shuicast_fixes: retry */\n\t\t\t\tInterlockedExchange(&s_retryCount[i], 0);\n\t\t\t\tgEncoders[i]->m_ForcedDisconnect = false;\n\t\t\t\tgEncoders[i]->SetServerStatus("AutoConnect stopped (180 retries)");\n\t\t\t}\n\t\t\telse {\n\t\t\t\tgEncoders[i]->m_ForcedDisconnect = true;\n\t\t\t}\n\t\t}\n\t\telse {\n\t\t\tInterlockedExchange(&s_retryCount[i], 0);\n\t\t}\n', 'retry limit')
+    t = sub_once(t, r"(?m)^([ \t]*)m_SpecificEncoder = iItem;\n", lambda m: m.group(0) + m.group(1) + 'if (iItem < MAX_ENCODERS) InterlockedExchange(&s_retryCount[iItem], 0);\t/* shuicast_fixes: retry */\n', 'retry reset one')
+    t = sub_once(t, r"(?m)^([ \t]*)InterlockedExchange\(&s_connAllCancel, 0\);\n", lambda m: m.group(0) + m.group(1) + 'for (int r = 0; r < MAX_ENCODERS; r++) {\t/* shuicast_fixes: retry */\n' + m.group(1) + '\tInterlockedExchange(&s_retryCount[r], 0);\n' + m.group(1) + '}\n', 'retry reset all')
+    return t
+
+
+patch_file("shuicast/MainWindow.cpp", lambda t: fix_retry(fix_record_ui(fix_copy_log(fix_copy_cpp(fix_list(fix_mount(fix_meter(t))))))))
 patch_file("shuicast/MainWindow.h", fix_copy_h)
 patch_file("shuicast/resource.h", fix_copy_res)
 patch_file("shuicast/shuicast.rc", fix_copy_rc)
 patch_file("shuicast/BasicSettings.cpp", fix_comment)
-patch_file("libshuicast/libshuicast.cpp", lambda t: fix_record(fix_ini_path(fix_release(fix_fifo(fix_cert(t))))))
+patch_file("libshuicast/libshuicast.cpp", lambda t: fix_reply(fix_record(fix_ini_path(fix_release(fix_fifo(fix_cert(t)))))))
 patch_file("libshuicast/libshuicast.h", fix_record_h)
 print(TAG + ": done")

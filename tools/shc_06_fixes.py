@@ -17,6 +17,8 @@ shc_06_fixes.py - 追加の修正 (ShuiCast)。05 の後に適用する
   13. 返事の確認   Icecast2 の接続の返事 (200 OK) を確認してから接続成功にする
   14. 再接続の上限 自動再接続は 180 回まで。残り回数を状態欄に表示
   15. 再接続タイマー 下の Disconnect を押した後も、個別の接続は自動再接続する
+  16. 短い録音の削除 サーバーに切られた時、録音が1秒未満ならそのファイルを削除する
+  17. 接続の間隔 同じ接続先 (サーバー・ポート・マウント) は、前の接続から3秒空けてつなぐ
 
 使い方:  python tools/shc_06_fixes.py trunk
 冪等。アンカーが見つからなければエラーで停止。
@@ -588,11 +590,115 @@ def fix_timer(t):
     )
 
 
-patch_file("shuicast/MainWindow.cpp", lambda t: fix_timer(fix_retry(fix_record_ui(fix_copy_log(fix_copy_cpp(fix_list(fix_mount(fix_meter(t)))))))))
+
+TICK_CODE = r"""// @TAG@: shortrec: milliseconds since start (0 where there is no clock)
+static unsigned long acTick( void )
+{
+#ifdef _WIN32
+    return (unsigned long) GetTickCount() | 1;
+#else
+    return 0;
+#endif
+}
+
+"""
+
+
+def fix_shortrec_h(t):
+    mark = TAG + ": shortrec"
+    if mark in t:
+        return t
+    return sub_once(t, r"(?m)^([ \t]*)int[ \t]+m_RecError[ \t]*=[^\n]*\n",
+                    lambda m: m.group(0) + m.group(1) + "char_t                m_SaveName[1100]          = {};   // " + mark + ": the file being recorded and when it was opened\n"
+                    + m.group(1) + "unsigned long         m_SaveTick                = 0;\n", "short rec members")
+
+
+def fix_shortrec(t):
+    mark = TAG + ": shortrec"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^void CEncoder::OpenArchiveFile \(\)\n", lambda m: TICK_CODE.replace("@TAG@", TAG) + m.group(0), "tick helper")
+    t = sub_once(t, r"(?m)^([ \t]*)if \( m_SaveFilePtr \) m_RecError = 0;\n",
+                 lambda m: m.group(1) + "if ( m_SaveFilePtr )   // " + mark + "\n" + m.group(1) + "{\n"
+                 + m.group(1) + "    m_RecError = 0;\n"
+                 + m.group(1) + "    strncpy( m_SaveName, outFilename, sizeof( m_SaveName ) - 1 );\n"
+                 + m.group(1) + "    m_SaveName[sizeof( m_SaveName ) - 1] = '\\000';\n"
+                 + m.group(1) + "    m_SaveTick = acTick();\n" + m.group(1) + "}\n", "remember file")
+    t = sub_once(t, r"(?m)^(void CEncoder::CloseArchiveFile \(\)\n\{\n    m_RecError = 0;\n)", lambda m: m.group(1) + "    m_SaveTick = 0;\n", "close resets time")
+    return sub_once(
+        t,
+        r"    DisconnectFromServer\(\);\n    if \( m_ForceStop \)\n    \{\n        m_ForceStop = false;\n        return 0;\n    \}\n",
+        lambda m: "    // " + mark + ": a recording the server cut off within a second is only the start of a refused connection\n"
+        "    char_t shortName[1100] = \"\";\n"
+        "    if ( m_SaveFilePtr && m_SaveTick != 0 && acTick() - m_SaveTick < 1000 )\n"
+        "    {\n        strncpy( shortName, m_SaveName, sizeof( shortName ) - 1 );\n    }\n"
+        + m.group(0) +
+        "    if ( shortName[0] != '\\000' )\n    {\n"
+        "        remove( shortName );\n"
+        "        LogMessage( LOG_INFO, \"Removed %s (the server closed the connection within 1 second)\", shortName );\n"
+        "    }\n",
+        "short recording",
+    )
+
+
+WAIT_CODE = r"""/* @TAG@: samedest: connects to the same server, port and mount point are started one after another, with a pause,
+ * so that the server has registered the first one when the second asks (otherwise it can accept both and cut one) */
+static void AcWaitSameDest(int i) {
+	DWORD	start = GetTickCount();
+
+	while (GetTickCount() - start < 15000 && !s_connCancel[i] && !s_connAllCancel) {
+		int		wait = 0;
+		DWORD	now = GetTickCount();
+		int		j;
+
+		for (j = 0; j < MAX_ENCODERS && j < @COUNT@; j++) {
+			if (j == i || @NULL@) {
+				continue;
+			}
+			if (@COND@) {
+				continue;
+			}
+			if (s_connBusy[j] && s_connSeq[j] < s_connSeq[i]) {
+				wait = 1;	/* it started first: let it finish */
+			}
+			else if (@CONN@ && now - (DWORD) s_connDone[j] < 3000) {
+				wait = 1;	/* it has just connected: give the server 3 seconds */
+			}
+		}
+		if (!wait) {
+			break;
+		}
+		Sleep(100);
+	}
+}
+
+"""
+
+
+def fix_samedest(t):
+    mark = TAG + ": samedest"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^static volatile LONG s_retryCount\[MAX_ENCODERS\];[^\n]*\n",
+                 lambda m: m.group(0) + "static volatile LONG s_connSeq[MAX_ENCODERS];    /* " + mark + ": order in which the connects started */\n"
+                 "static volatile LONG s_connSeqNext = 0;\n"
+                 "static volatile LONG s_connDone[MAX_ENCODERS];   /* GetTickCount() when the last connect attempt ended */\n", "samedest members")
+    code = WAIT_CODE.replace("@TAG@", TAG).replace("@COUNT@", "gMain.GetNumEncoders()").replace("@NULL@", "gEncoders[j] == NULL").replace("@COND@", "_stricmp(gEncoders[j]->m_Server, gEncoders[i]->m_Server) != 0 || strcmp(gEncoders[j]->m_Port, gEncoders[i]->m_Port) != 0 || strcmp(gEncoders[j]->m_Mountpoint, gEncoders[i]->m_Mountpoint) != 0").replace("@CONN@", "gEncoders[j]->IsConnected()")
+    t = sub_once(t, r"(?m)^/\* [a-z]+_ui: connguard: connect one encoder", lambda m: code + m.group(0), "samedest function")
+    t = sub_once(t, r"\tInterlockedExchange\(&s_connCancel\[i\], 0\);\n\tif \(!gEncoders\[i\]->IsConnected\(\)\) \{\n",
+                 lambda m: "\tInterlockedExchange(&s_connCancel[i], 0);\n"
+                 "\tInterlockedExchange(&s_connSeq[i], InterlockedIncrement(&s_connSeqNext));\t/* " + mark + " */\n"
+                 "\tAcWaitSameDest(i);\n" + "\tif (!gEncoders[i]->IsConnected() && !s_connCancel[i]) {\n", "samedest wait")
+    return sub_once(t, r"\tInterlockedExchange\(&s_connBusy\[i\], 0\);\n\}\n",
+                    lambda m: "\tInterlockedExchange(&s_connDone[i], (LONG) GetTickCount());\n" + m.group(0), "samedest done")
+
+
+
+patch_file("shuicast/MainWindow.cpp", lambda t: fix_samedest(fix_timer(fix_retry(fix_record_ui(fix_copy_log(fix_copy_cpp(fix_list(fix_mount(fix_meter(t))))))))))
 patch_file("shuicast/MainWindow.h", fix_copy_h)
 patch_file("shuicast/resource.h", fix_copy_res)
 patch_file("shuicast/shuicast.rc", fix_copy_rc)
 patch_file("shuicast/BasicSettings.cpp", fix_comment)
-patch_file("libshuicast/libshuicast.cpp", lambda t: fix_reply(fix_record(fix_ini_path(fix_release(fix_fifo(fix_cert(t)))))))
-patch_file("libshuicast/libshuicast.h", fix_record_h)
+patch_file("libshuicast/libshuicast.cpp", lambda t: fix_shortrec(fix_reply(fix_record(fix_ini_path(fix_release(fix_fifo(fix_cert(t))))))))
+patch_file("libshuicast/libshuicast.h", lambda t: fix_shortrec_h(fix_record_h(t)))
 print(TAG + ": done")

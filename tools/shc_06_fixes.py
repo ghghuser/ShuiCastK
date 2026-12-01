@@ -18,7 +18,7 @@ shc_06_fixes.py - 追加の修正 (ShuiCast)。05 の後に適用する
   14. 再接続の上限 自動再接続は 180 回まで。残り回数を状態欄に表示
   15. 再接続タイマー 下の Disconnect を押した後も、個別の接続は自動再接続する
   16. 短い録音の削除 サーバーに切られた時、録音が1秒未満ならそのファイルを削除する
-  17. 接続の間隔 同じ接続先 (サーバー・ポート・マウント) は、前の接続から3秒空けてつなぐ
+  17. 接続の間隔 同じ接続先 (サーバー・ポート・マウント) は、前の接続から2秒空けてつなぐ
 
 使い方:  python tools/shc_06_fixes.py trunk
 冪等。アンカーが見つからなければエラーで停止。
@@ -661,8 +661,8 @@ static void AcWaitSameDest(int i) {
 			if (s_connBusy[j] && s_connSeq[j] < s_connSeq[i]) {
 				wait = 1;	/* it started first: let it finish */
 			}
-			else if (@CONN@ && now - (DWORD) s_connDone[j] < 3000) {
-				wait = 1;	/* it has just connected: give the server 3 seconds */
+			else if (@CONN@ && now - (DWORD) s_connDone[j] < 2000) {
+				wait = 1;	/* it has just connected: give the server 2 seconds */
 			}
 		}
 		if (!wait) {

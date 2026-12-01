@@ -16,6 +16,7 @@ shc_06_fixes.py - 追加の修正 (ShuiCast)。05 の後に適用する
   12. 0秒録音     音声データを送る時にだけ録音ファイルを開く
   13. 返事の確認   Icecast2 の接続の返事 (200 OK) を確認してから接続成功にする
   14. 再接続の上限 自動再接続は 180 回まで。残り回数を状態欄に表示
+  15. 再接続タイマー 下の Disconnect を押した後も、個別の接続は自動再接続する
 
 使い方:  python tools/shc_06_fixes.py trunk
 冪等。アンカーが見つからなければエラーで停止。
@@ -573,7 +574,21 @@ def fix_retry(t):
     return t
 
 
-patch_file("shuicast/MainWindow.cpp", lambda t: fix_retry(fix_record_ui(fix_copy_log(fix_copy_cpp(fix_list(fix_mount(fix_meter(t))))))))
+# 下の Disconnect を押しても、再接続のタイマーは止めない (止めると個別の接続が再接続されない)
+def fix_timer(t):
+    mark = TAG + ": timer"
+    if mark in t:
+        return t
+    return sub_once(
+        t,
+        r"(?m)^([ \t]*connected = false;\n[ \t]*m_ConnectCtrl\.SetWindowText\( ?\"Connect\" ?\);\n)"
+        r"(?:#ifndef _DEBUG\n)?[ \t]*KillTimer\( ?2 ?\);\n(?:#endif\n)?",
+        lambda m: m.group(1) + "        /* " + mark + ": the reconnect timer keeps running; Disconnect has cleared every pending reconnect */\n",
+        "reconnect timer",
+    )
+
+
+patch_file("shuicast/MainWindow.cpp", lambda t: fix_timer(fix_retry(fix_record_ui(fix_copy_log(fix_copy_cpp(fix_list(fix_mount(fix_meter(t)))))))))
 patch_file("shuicast/MainWindow.h", fix_copy_h)
 patch_file("shuicast/resource.h", fix_copy_res)
 patch_file("shuicast/shuicast.rc", fix_copy_rc)

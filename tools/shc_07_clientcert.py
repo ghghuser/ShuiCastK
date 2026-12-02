@@ -271,21 +271,22 @@ def fix_rc(t):
         b = sub_once(b, r'(GROUPBOX\s+"Multi ASIO Channels",IDC_ASIOGROUPBOX,\d+,)(\d+)', grow, "rc ASIO group")
         b = sub_once(b, r"(COMBOBOX\s+IDC_MULTIASIOCHANNEL,\d+,)(\d+)", grow, "rc ASIO combo 1")
         b = sub_once(b, r"(COMBOBOX\s+IDC_MULTIASIOCHANNEL2,\d+,)(\d+)", grow, "rc ASIO combo 2")
-        m = re.search(r"EDITTEXT\s+IDC_ENCCOMMENT,\d+,(\d+),\d+,14[^\n]*\n", b)
+        m = re.search(r"[ \t]*EDITTEXT\s+IDC_ENCCOMMENT,\d+,(\d+),\d+,14[^\n]*\n", b)
         if not m:
             fail("shuicast.rc: IDC_ENCCOMMENT not found")
-        y = int(m.group(1)) + GROW
+        y = int(m.group(1))          # the Client Cert row takes the place of Comment; Comment moves down
         add = (
             "    EDITTEXT        IDC_CLIENTCERT,112,%d,%d,14,ES_AUTOHSCROLL\n" % (y, CERT_W)
             + '    PUSHBUTTON      "Select...",IDC_CLIENTCERT_SELECT,%d,%d,%d,14\n' % (SEL_X, y, SEL_W)
         )
-        b = b[: m.end()] + add + b[m.end():]
-        return after(
+        b = b[: m.start()] + add + b[m.start(): m.start(1)] + str(y + GROW) + b[m.end(1):]   # tab order: Client Cert before Comment
+        b = sub_once(
             b,
-            r'    RTEXT\s+"Comment",IDC_STATIC,\d+,\d+,\d+,8\n',
-            '    RTEXT           "%s",IDC_STATIC,12,%d,91,8\n' % (LABEL, y + 2),
+            r'(    RTEXT\s+"Comment",IDC_STATIC,\d+,)(\d+)(,\d+,8\n)',
+            lambda mm: '    RTEXT           "%s",IDC_STATIC,12,%d,91,8\n' % (LABEL, y + 2) + mm.group(1) + str(int(mm.group(2)) + GROW) + mm.group(3),
             "rc Comment label",
         )
+        return b
 
     t = rc_block(t, r"IDD_CONFIG DIALOGEX", config_dlg, "IDD_CONFIG")
     t = rc_block(t, r"IDD_PROPPAGE_LARGE DIALOGEX", basic_page, "IDD_PROPPAGE_LARGE")

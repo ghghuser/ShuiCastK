@@ -33,6 +33,18 @@ P.init(TAG)
 from patchlib import sub_once, sub_n, patch_file, c_wide  # noqa: E402
 
 
+def fix_enc_limit(t):
+    mark = TAG + ": enclimit"
+    if mark in t:
+        return t
+    # the encoder arrays hold MAX_ENCODERS entries: a larger (or negative) NumEncoders in the cfg writes outside them
+    return sub_once(t, r"(?m)^[ \t]*m_NumEncoders = GetConfigVariable[^\n]*\"NumEncoders\"[^\n]*\n",
+                    lambda m: m.group(0) +
+                    "\t/* " + mark + " */\n"
+                    "\tif (m_NumEncoders < 0) m_NumEncoders = 0;\n"
+                    "\tif (m_NumEncoders > MAX_ENCODERS) m_NumEncoders = MAX_ENCODERS;\n", "enclimit")
+
+
 # 1. Comment は接続中も編集できる
 def fix_comment(t):
     mark = TAG + ": comment"
@@ -733,6 +745,6 @@ patch_file("shuicast/MainWindow.h", fix_copy_h)
 patch_file("shuicast/resource.h", fix_copy_res)
 patch_file("shuicast/shuicast.rc", fix_copy_rc)
 patch_file("shuicast/BasicSettings.cpp", fix_comment)
-patch_file("libshuicast/libshuicast.cpp", lambda t: fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_ini_path(fix_release(fix_fifo(fix_cert(t)))))))))
+patch_file("libshuicast/libshuicast.cpp", lambda t: fix_enc_limit(fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_ini_path(fix_release(fix_fifo(fix_cert(t))))))))))
 patch_file("libshuicast/libshuicast.h", lambda t: fix_shortrec_h(fix_record_h(t)))
 print(TAG + ": done")

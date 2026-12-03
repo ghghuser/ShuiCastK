@@ -44,6 +44,9 @@ RETRY_INTERVAL_MS = 3000   # wait between two attempts to re-open the device
 MAX_TRIES = 20             # attempts in a row before giving up (20 x 3 s = about 1 minute)
 
 
+WATCHDOG_MS = 15000        # recording input "active" but no data for this long -> treat as lost and re-open it
+
+
 # ----------------------------------------------------------------------
 # 1. fflush
 # ----------------------------------------------------------------------
@@ -122,6 +125,12 @@ def fix_mono(t):
 MARK_REC ="shuicast_stability: recording device recovery"
 
 
+MARK_WD = "shuicast_stability: recording watchdog"
+
+
+WD_DECL = "/* " + MARK_WD + ": tick of the last data from the input device */\nstatic volatile DWORD s_recLastData = 0;\n\n"
+
+
 H_DECL = "    void RecoverRecording();\t// " + MARK_REC + "\n"
 
 
@@ -145,6 +154,7 @@ void CMainWindow::RecoverRecording ()
     static bool  gaveUp = false;
     static int   tries = 0;
     static DWORD lastTry = 0;
+    static int   wdTries = 0;
 
     if ( !::IsWindow( m_hWnd ) ) return;
 
@@ -159,6 +169,38 @@ void CMainWindow::RecoverRecording ()
         }
         else
         {
+            /* shuicast_stability: recording watchdog. The channel is still "active" but the input sent no data
+             * (a muted input still sends silence, so this is not triggered by mute). */
+            if ( m_LiveRecRunning && BASS_ChannelIsActive( inRecHandle ) != BASS_ACTIVE_STOPPED )
+            {
+                if ( GetTickCount() - s_recLastData >= (DWORD) %(wdms)d )
+                {
+                    if ( wdTries < MAX_TRIES )
+                    {
+                        wdTries++;
+                        generalStatusCallback( (void *) "Recording input sent no data for %(wdsec)d seconds - restarting it", FILE_LINE );
+                        StopRecording();
+                        StartRecording();
+                        s_recLastData = GetTickCount();
+                        if ( BASS_ChannelIsActive( inRecHandle ) == BASS_ACTIVE_STOPPED )
+                        {
+                            lost = true;
+                            gaveUp = false;
+                            tries = 1;
+                            lastTry = GetTickCount();
+                        }
+                    }
+                    else if ( wdTries == MAX_TRIES )
+                    {
+                        wdTries++;
+                        generalStatusCallback( (void *) "Recording input still sent no data - gave up restarting. Select the device again to resume.", FILE_LINE );
+                    }
+                }
+                else
+                {
+                    wdTries = 0;
+                }
+            }
             return;
         }
     }
@@ -196,7 +238,7 @@ void CMainWindow::RecoverRecording ()
 #endif
 }
 
-""" % {"retry": RETRY_INTERVAL_MS, "tries": MAX_TRIES}
+""" % {"retry": RETRY_INTERVAL_MS, "tries": MAX_TRIES, "wdms": WATCHDOG_MS, "wdsec": WATCHDOG_MS // 1000}
 
 
 def fix_rec_header(t):
@@ -226,6 +268,25 @@ def fix_rec_cpp(t):
         r"(/\* CMainWindow dialog \*/\n)",
         lambda m: CPP_DEF + m.group(1),
         "MainWindow.cpp CMainWindow dialog marker",
+    )
+    # watchdog: tick of the last data from the input device
+    t = sub_once(
+        t,
+        r"(#if \( BASSVERSION == 0x203 \)\nBOOL CALLBACK BASSwaveInputProc)",
+        lambda m: WD_DECL + m.group(1),
+        "MainWindow.cpp BASSwaveInputProc (watchdog decl)",
+    )
+    t = sub_once(
+        t,
+        r"(void \*user \)\n#endif\n\{\n)",
+        lambda m: m.group(1) + "    s_recLastData = GetTickCount();\t/* " + MARK_WD + " */\n",
+        "MainWindow.cpp BASSwaveInputProc (watchdog tick)",
+    )
+    t = sub_once(
+        t,
+        r"(#endif\n#endif\n)(\}\n\nvoid CMainWindow::StopRecording \(\))",
+        lambda m: m.group(1) + "    s_recLastData = GetTickCount();\t/* " + MARK_WD + " */\n" + m.group(2),
+        "MainWindow.cpp DoStartRecording (watchdog tick)",
     )
     print("shuicast_stability: recording recovery added (retry every %d ms, max %d tries)"
           % (RETRY_INTERVAL_MS, MAX_TRIES))
@@ -331,10 +392,11 @@ INST_MSG = (
 )
 
 
-def instance_block(indent, dir_expr, prefix):
+def instance_block(indent, dir_expr, prefix, pre=()):
     lines = [
         "/* %s: warn when another instance uses the same folder (= the same .cfg files) */" % MARK_INST,
         "{",
+    ] + list(pre) + [
         "\tchar instDir[MAX_PATH] = \"\";",
         "\tchar *instFilePart = NULL;",
         "\tchar instMutexName[MAX_PATH + 64];",
@@ -358,13 +420,31 @@ def instance_block(indent, dir_expr, prefix):
     return "".join(indent + ln + "\n" for ln in lines)
 
 
+# the folder of the config files is "." when it is writable, else the local app data folder (see InitInstance below)
+INST_PRE = (
+    "\tchar instCfgDir[MAX_PATH] = \".\";",
+    "\t{",
+    "\t\tFILE *instTmp = fopen(\".\\\\.tmp\", \"w\");",
+    "\t\tif (instTmp == NULL) {",
+    "\t\t\tchar instApp[MAX_PATH] = \"\";",
+    "\t\t\tSHGetFolderPath(NULL, CSIDL_LOCAL_APPDATA, NULL, SHGFP_TYPE_CURRENT, instApp);",
+    "\t\t\tif (instApp[0]) strcpy(instCfgDir, instApp);",
+    "\t\t}",
+    "\t\telse {",
+    "\t\t\tfclose(instTmp);",
+    "\t\t\t_unlink(\".\\\\.tmp\");",
+    "\t\t}",
+    "\t}",
+)
+
+
 def fix_instance(t):
     if MARK_INST in t:
         return t
     return sub_once(
         t,
         r"([ \t]*)AfxEnableControlContainer\(\);\n",
-        lambda m: m.group(0) + "\n" + instance_block(m.group(1), "\".\"", "shuicast"),
+        lambda m: m.group(0) + "\n" + instance_block(m.group(1), "instCfgDir", "shuicast", INST_PRE),
         "shuicast_standalone.cpp AfxEnableControlContainer",
     )
 

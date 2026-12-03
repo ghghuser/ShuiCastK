@@ -175,6 +175,40 @@ def fix_meter(t):
     )
 
 
+# AT: WAV の録音は、約10秒ごとにヘッダー (長さ) も書き直す (異常終了しても長さ 0 の WAV にならない)
+def fix_wav_hdr(t):
+    mark = TAG + ": wavhdr"
+    if mark in t:
+        return t
+    t = sub_once(
+        t,
+        r"(?m)^(void CEncoder::CloseArchiveFile \(\)\n\{\n)",
+        lambda m: (
+            "/* " + mark + ": rewrite the WAV header (lengths) about every 10 seconds, so that a file left by a crash is not a 0-length WAV */\n"
+            "static void ShcWavSync ( FILE *f, WavHeader hdr, long written, int added )\n"
+            "{\n"
+            "    if ( f && written > 0 && ( written / 1764000L ) != ( ( written - added ) / 1764000L ) )\n"
+            "    {\n"
+            "        hdr.length = GUINT32_TO_LE( written + sizeof( WavHeader ) - 8 );\n"
+            "        hdr.data_length = GUINT32_TO_LE( written );\n"
+            "        fseek( f, 0, SEEK_SET );\n"
+            "        fwrite( &hdr, sizeof( WavHeader ), 1, f );\n"
+            "        fflush( f );\n"
+            "        fseek( f, 0, SEEK_END );\n"
+            "    }\n"
+            "}\n\n" + m.group(1)
+        ),
+        "wavhdr helper",
+    )
+    return sub_n(
+        t,
+        r"(?m)^([ \t]*)m_ArchiveWritten \+= sizeofData;\n",
+        lambda m: m.group(0) + m.group(1) + "ShcWavSync( m_SaveFilePtr, m_WavHeader, m_ArchiveWritten, sizeofData );\t/* " + mark + " */\n",
+        "wavhdr call",
+        count=4,
+    )
+
+
 COPY_NAMES = {"@COUNT@": "gMain.GetNumEncoders()", "@ENC@": "gEncoders", "@NAME@": "m_ServName", "@CFG@": "m_ConfigFileName",
               "@DEFCFG@": "shuicast", "@LOG@": "m_LogFile", "@SETLOG@": "gEncoders[n]->SetLogFile(logName)", "@WRITE@": "gEncoders[n]->WriteConfigFile()", "@INIT@": "shuicast_init"}
 
@@ -699,6 +733,6 @@ patch_file("shuicast/MainWindow.h", fix_copy_h)
 patch_file("shuicast/resource.h", fix_copy_res)
 patch_file("shuicast/shuicast.rc", fix_copy_rc)
 patch_file("shuicast/BasicSettings.cpp", fix_comment)
-patch_file("libshuicast/libshuicast.cpp", lambda t: fix_shortrec(fix_reply(fix_record(fix_ini_path(fix_release(fix_fifo(fix_cert(t))))))))
+patch_file("libshuicast/libshuicast.cpp", lambda t: fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_ini_path(fix_release(fix_fifo(fix_cert(t)))))))))
 patch_file("libshuicast/libshuicast.h", lambda t: fix_shortrec_h(fix_record_h(t)))
 print(TAG + ": done")

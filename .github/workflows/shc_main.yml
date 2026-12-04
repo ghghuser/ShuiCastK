@@ -35,17 +35,11 @@ jobs:
       - name: Apply patch 4 - UI (dim theme, list columns, window resize, meters, Live Recording volume, comment)
         run: python tools/shc_04_ui.py trunk
 
-      - name: Apply patch 5 - TLS (HTTPS)
+      - name: Apply patch 5 - TLS (HTTPS, server and client certificate)
         run: python tools/shc_05_tls.py trunk
 
-      - name: Apply patch 6 - extra fixes
+      - name: Apply patch 6 - extra fixes and lock while connected
         run: python tools/shc_06_fixes.py trunk
-
-      - name: Apply patch 7 - TLS client certificate
-        run: python tools/shc_07_clientcert.py trunk
-
-      - name: Apply patch 8 - lock the destination and Save as WAV while connected
-        run: python tools/shc_08_connlock.py trunk
 
       - name: Patch sources for modern toolchain
         working-directory: trunk/shuicast

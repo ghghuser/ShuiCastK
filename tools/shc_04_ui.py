@@ -25,6 +25,10 @@ shc_04_ui.py - メイン画面と設定画面 (ShuiCast)
                       設定ファイル (_N.cfg) の番号と、接続チェックも一緒に動く。接続中は押せない
   [エンコーダーの削除]
     10. 削除         下の行の接続チェックも一緒に詰める。開いている設定画面は閉じる
+  [安全対策]
+    11. 追加の上限    エンコーダーは10個まで
+    12. 接続処理中    削除・並び替え・追加・二重の接続を防ぐ
+    13. 長い設定値    配列があふれないように切る (Shift_JIS の途中では切らない)
 
 使い方:  python tools/shc_04_ui.py trunk
 冪等。アンカーが見つからなければエラーで停止。
@@ -39,11 +43,11 @@ import patchlib as P
 TAG = "shuicast_ui"
 P.init(TAG)
 SRC = P.SRC
-from patchlib import fail, sub_once, sub_n, after, patch_file, c_wide  # noqa: E402,F401
+from patchlib import fail, sub_once, sub_n, after, c_wide  # noqa: E402,F401
 
 
 # ----------------------------------------------------------------------
-# 1. 暗めの背景 (dim)
+# 暗めの背景 (dim)
 # ----------------------------------------------------------------------
 
 APP = SRC / "shuicast"
@@ -176,7 +180,7 @@ def apply_dim():
 
 
 # ----------------------------------------------------------------------
-# 2. ラベルの修正 (Joint Stereo / Parametric Stereo)
+# ラベルの修正 (Joint Stereo / Parametric Stereo)
 # ----------------------------------------------------------------------
 
 MARK_JS = "shuicast_ui: joint stereo"
@@ -205,7 +209,7 @@ def fix_para_label(t):
 
 
 # ----------------------------------------------------------------------
-# 3. Time 列 (接続時間)
+# Time 列 (接続時間)
 # ----------------------------------------------------------------------
 
 MARK_TIME = TAG + ": time"
@@ -250,7 +254,7 @@ def fix_time_cpp(t):
 
 
 # ----------------------------------------------------------------------
-# 4. 列幅・並び順・チェック・ウィンドウサイズの記憶
+# 列幅・並び順・チェック・ウィンドウサイズの記憶
 # ----------------------------------------------------------------------
 
 MARK_COLW = TAG + ": colw"
@@ -419,7 +423,7 @@ def fix_colw_cpp(t):
 
 
 # ----------------------------------------------------------------------
-# 5. ウィンドウのサイズ変更
+# ウィンドウのサイズ変更
 # ----------------------------------------------------------------------
 
 def fix_resize_rc(t):
@@ -435,7 +439,7 @@ def fix_resize_rc(t):
 
 
 # ----------------------------------------------------------------------
-# 6. メーターの幅追従
+# メーターの幅追従
 # ----------------------------------------------------------------------
 
 MARK_METER = TAG + ": meter"
@@ -470,7 +474,7 @@ def fix_meter_h(t):
 
 
 # ----------------------------------------------------------------------
-# 7. Live Recording スピーカー選択時のソフトウェア音量
+# Live Recording スピーカー選択時のソフトウェア音量
 # ----------------------------------------------------------------------
 
 MARK_REC = TAG + ": rec"
@@ -613,7 +617,7 @@ def fix_rec_main(t):
 
 
 # ----------------------------------------------------------------------
-# 8. エンコーダーの Comment
+# エンコーダーの Comment
 # ----------------------------------------------------------------------
 
 MARK_COMMENT = TAG + ": comment"
@@ -836,7 +840,7 @@ def comment_main(t):
 
 
 # ----------------------------------------------------------------------
-# 9. エンコーダーの並び替え (Up / Down ボタン)
+# エンコーダーの並び替え (Up / Down ボタン)
 # ----------------------------------------------------------------------
 
 MARK_MOVE = TAG + ": move"
@@ -959,7 +963,7 @@ def fix_move_cpp(t):
 
 
 # ----------------------------------------------------------------------
-# 10. エンコーダーの削除 (接続チェックを一緒に詰める)
+# エンコーダーの削除 (接続チェックを一緒に詰める)
 # ----------------------------------------------------------------------
 
 MARK_DELETE = TAG + ": delete"
@@ -1010,7 +1014,7 @@ def fix_add_limit(t):
 
 
 # ----------------------------------------------------------------------
-# 11. 接続処理中の削除・並び替え・追加・二重接続を防ぐ
+# 接続処理中の削除・並び替え・追加・二重接続を防ぐ
 # ----------------------------------------------------------------------
 
 MARK_CONN = TAG + ": connguard"
@@ -1060,7 +1064,7 @@ def fix_conn_guard(t):
 
 
 # ----------------------------------------------------------------------
-# 12. 長い設定値で配列があふれないようにする
+# 長い設定値で配列があふれないようにする
 # ----------------------------------------------------------------------
 
 MARK_LONG = TAG + ": longvalue"
@@ -1105,25 +1109,21 @@ def fix_long_dialog(t):
 # ----------------------------------------------------------------------
 
 apply_dim()
-patch_file("shuicast/resource.h", comment_resource)
-patch_file("shuicast/shuicast.rc", lambda t: comment_rc(fix_resize_rc(fix_para_label(fix_jointstereo_rc(t)))))
-patch_file("shuicast/BasicSettings.h", comment_bs_h)
-patch_file("shuicast/BasicSettings.cpp", comment_bs_cpp)
-patch_file("shuicast/Config.cpp", comment_config)
-patch_file("libshuicast/libshuicast.h", lambda t: comment_lib_h(fix_colw_libheader(t)))
-patch_file("libshuicast/libshuicast.cpp", lambda t: comment_lib_cpp(fix_colw_lib(t)))
-patch_file("shuicast/MainWindow.h", lambda t: fix_colw_header(fix_time_header(t)))
-patch_file("shuicast/MainWindow.cpp", lambda t: comment_main(fix_rec_main(fix_colw_cpp(fix_time_cpp(t)))))
-patch_file("shuicast/FlexMeters.cpp", fix_meter_cpp)
-patch_file("shuicast/FlexMeters.h", fix_meter_h)
-patch_file("shuicast/resource.h", fix_move_resource)
-patch_file("shuicast/shuicast.rc", fix_move_rc)
-patch_file("shuicast/MainWindow.h", fix_move_header)
-patch_file("shuicast/MainWindow.cpp", fix_move_cpp)
-patch_file("shuicast/MainWindow.cpp", fix_delete)
-patch_file("shuicast/MainWindow.cpp", fix_add_limit)
-patch_file("shuicast/MainWindow.cpp", fix_conn_guard)
-patch_file("libshuicast/libshuicast.cpp", fix_long_lib)
-patch_file("shuicast/Config.cpp", fix_long_dialog)
-patch_file("shuicast/MainWindow.cpp", fix_long_dialog)
+# file -> fixes, applied in this order
+P.patch_all([
+    ("shuicast/resource.h", [comment_resource, fix_move_resource]),
+    ("shuicast/shuicast.rc", [fix_jointstereo_rc, fix_para_label, fix_resize_rc, comment_rc, fix_move_rc]),
+    ("shuicast/BasicSettings.h", [comment_bs_h]),
+    ("shuicast/BasicSettings.cpp", [comment_bs_cpp]),
+    ("shuicast/Config.cpp", [comment_config, fix_long_dialog]),
+    ("libshuicast/libshuicast.h", [fix_colw_libheader, comment_lib_h]),
+    ("libshuicast/libshuicast.cpp", [fix_colw_lib, comment_lib_cpp, fix_long_lib]),
+    ("shuicast/MainWindow.h", [fix_time_header, fix_colw_header, fix_move_header]),
+    ("shuicast/MainWindow.cpp", [
+        fix_time_cpp, fix_colw_cpp, fix_rec_main, comment_main, fix_move_cpp, fix_delete, fix_add_limit,
+        fix_conn_guard, fix_long_dialog,
+    ]),
+    ("shuicast/FlexMeters.cpp", [fix_meter_cpp]),
+    ("shuicast/FlexMeters.h", [fix_meter_h]),
+])
 print(TAG + ": done")

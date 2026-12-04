@@ -8,7 +8,9 @@ Not run by itself. Each patch script does:
     TAG = "altacast_xxx"
     P.init(TAG)                  # reads the source dir from the command line
     SRC = P.SRC
-    from patchlib import fail, sub_once, after, patch_file, c_wide
+    from patchlib import fail, sub_once, after, c_wide
+    ...
+    P.patch_all([(file, [fix, ...]), ...])    # at the end of the script
 
 Rules every patch follows (see also the notes in each script):
   * files are read / written as latin-1, line endings (CRLF / LF) are kept
@@ -76,6 +78,16 @@ def patch_file(rel, func):
         new = new.replace("\n", "\r\n")
     path.write_bytes(new.encode("latin-1"))
     print(TAG + ": patched " + rel)
+
+
+def patch_all(table):
+    """table = [(file, [func, ...]), ...]: each file is read once and its funcs are applied in order."""
+    for rel, funcs in table:
+        def chain(t, funcs=funcs):
+            for func in funcs:
+                t = func(t)
+            return t
+        patch_file(rel, chain)
 
 
 def c_wide(s):

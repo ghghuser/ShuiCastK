@@ -31,7 +31,7 @@ import patchlib as P
 TAG = "shuicast_stability"
 P.init(TAG)
 SRC = P.SRC
-from patchlib import fail, sub_once, sub_n, after, patch_file, c_wide  # noqa: E402,F401
+from patchlib import fail, sub_once, sub_n, after, c_wide  # noqa: E402,F401
 
 
 # ----------------------------------------------------------------------
@@ -48,7 +48,7 @@ WATCHDOG_MS = 15000        # recording input "active" but no data for this long 
 
 
 # ----------------------------------------------------------------------
-# 1. fflush
+# fflush
 # ----------------------------------------------------------------------
 
 MARK_FFLUSH = "shuicast_stability: fflush"
@@ -81,7 +81,7 @@ def fix_fflush(t):
 
 
 # ----------------------------------------------------------------------
-# 2. モノラル録音
+# モノラル録音
 # ----------------------------------------------------------------------
 
 MARK_MONO = "shuicast_stability: mono"
@@ -119,7 +119,7 @@ def fix_mono(t):
 
 
 # ----------------------------------------------------------------------
-# 3. 録音復旧
+# 録音復旧
 # ----------------------------------------------------------------------
 
 MARK_REC ="shuicast_stability: recording device recovery"
@@ -298,7 +298,7 @@ if not CPP_DEF.isascii():
 
 
 # ----------------------------------------------------------------------
-# 4. 接続中ロック
+# 接続中ロック
 # ----------------------------------------------------------------------
 
 MARK_LOCK = TAG + ": lock"
@@ -374,7 +374,7 @@ def fix_lock_config(t):
 
 
 # ----------------------------------------------------------------------
-# 5. 多重起動警告
+# 多重起動警告
 # ----------------------------------------------------------------------
 
 MARK_INST = TAG + ": instance"
@@ -450,7 +450,7 @@ def fix_instance(t):
 
 
 # ----------------------------------------------------------------------
-# 6. 設定ファイルのバックアップ
+# 設定ファイルのバックアップ
 # ----------------------------------------------------------------------
 
 MARK_BAK = TAG + ": backup"
@@ -574,7 +574,7 @@ def fix_backup(t):
 
 
 # ----------------------------------------------------------------------
-# 7. 設定ウィンドウを開いたまま接続 / 切断したときのロック
+# 設定ウィンドウを開いたまま接続 / 切断したときのロック
 # ----------------------------------------------------------------------
 
 MARK_WATCH = TAG + ": lockwatch"
@@ -675,15 +675,15 @@ def fix_watch_main_cpp(t):
 # apply
 # ----------------------------------------------------------------------
 
-patch_file("shuicast/Config.cpp", fix_lock_config)
-patch_file("shuicast/BasicSettings.h", fix_lock_header)
-patch_file("shuicast/BasicSettings.cpp", fix_lock_cpp)
-patch_file("shuicast/shuicast_standalone.cpp", fix_instance)
-patch_file("libshuicast/libshuicast.cpp", lambda t: fix_backup(fix_mono(fix_fflush(t))))
-patch_file("shuicast/MainWindow.h", fix_rec_header)
-patch_file("shuicast/MainWindow.cpp", fix_rec_cpp)
-patch_file("shuicast/Config.h", fix_watch_config_h)
-patch_file("shuicast/Config.cpp", fix_watch_config_cpp)
-patch_file("shuicast/MainWindow.h", fix_watch_main_h)
-patch_file("shuicast/MainWindow.cpp", fix_watch_main_cpp)
+# file -> fixes, applied in this order
+P.patch_all([
+    ("shuicast/Config.cpp", [fix_lock_config, fix_watch_config_cpp]),
+    ("shuicast/BasicSettings.h", [fix_lock_header]),
+    ("shuicast/BasicSettings.cpp", [fix_lock_cpp]),
+    ("shuicast/shuicast_standalone.cpp", [fix_instance]),
+    ("libshuicast/libshuicast.cpp", [fix_fflush, fix_mono, fix_backup]),
+    ("shuicast/MainWindow.h", [fix_rec_header, fix_watch_main_h]),
+    ("shuicast/MainWindow.cpp", [fix_rec_cpp, fix_watch_main_cpp]),
+    ("shuicast/Config.h", [fix_watch_config_h]),
+])
 print(TAG + ": done")

@@ -27,11 +27,11 @@ import patchlib as P
 TAG = "shuicast_encoders"
 P.init(TAG)
 SRC = P.SRC
-from patchlib import fail, sub_once, sub_n, after, patch_file, c_wide  # noqa: E402,F401
+from patchlib import fail, sub_once, sub_n, after, c_wide  # noqa: E402,F401
 
 
 # ----------------------------------------------------------------------
-# 1. AAC の Quality
+# AAC の Quality
 # ----------------------------------------------------------------------
 
 MARK_AAC = "shuicast_encoders: aac"
@@ -84,7 +84,7 @@ def fix_aac_quality(t):
 
 
 # ----------------------------------------------------------------------
-# 2. OggVorbis の Quality
+# OggVorbis の Quality
 # ----------------------------------------------------------------------
 
 # Ogg Vorbis Quality is 0..10 (x0.1 -> libvorbis 0.0..1.0; anything >= 10 is clamped to the
@@ -141,7 +141,7 @@ def fix_ogg_default(t):
 
 
 # ----------------------------------------------------------------------
-# 3. Quality を encoder type ごとに記憶
+# Quality を encoder type ごとに記憶
 # ----------------------------------------------------------------------
 
 # The dialog has ONE Quality field for AAC (10..500) and for Ogg Vorbis / MP3 / FLAC (the
@@ -278,7 +278,7 @@ for _name, _blk in (("QMEM_LOAD", QMEM_LOAD), ("QMEM_SAVE", QMEM_SAVE), ("QMEM_D
 
 
 # ----------------------------------------------------------------------
-# 4. AAC Plus 系 (チャンネルモード・失敗理由)
+# AAC Plus 系 (チャンネルモード・失敗理由)
 # ----------------------------------------------------------------------
 
 MARK_AACP = TAG + ": aacp"
@@ -326,7 +326,7 @@ def fix_aacp(t):
 
 
 # ----------------------------------------------------------------------
-# 5. 再接続時のクラッシュ (DLL解放の順序)
+# 再接続時のクラッシュ (DLL解放の順序)
 # ----------------------------------------------------------------------
 
 MARK_DLL = TAG + ": loaddll"
@@ -354,7 +354,7 @@ def fix_loaddll(t):
 
 
 # ----------------------------------------------------------------------
-# 6. 使えない種類の表示 (DLLなし)
+# 使えない種類の表示 (DLLなし)
 # ----------------------------------------------------------------------
 
 MARK_AVAIL = TAG + ": avail"
@@ -651,7 +651,7 @@ def fix_avail_config(t):
 
 
 # ----------------------------------------------------------------------
-# 7. ドロップダウン
+# ドロップダウン
 # ----------------------------------------------------------------------
 
 MARK_UI = TAG + ": ui"
@@ -725,7 +725,7 @@ def fix_selendok_refresh(t):
 
 
 # ----------------------------------------------------------------------
-# 8. HE-AAC High / LC-AAC
+# HE-AAC High / LC-AAC
 # ----------------------------------------------------------------------
 
 MARK_HIGH = TAG + ": high"
@@ -807,9 +807,15 @@ def fix_lc_label(t):
 # apply
 # ----------------------------------------------------------------------
 
-patch_file("shuicast/Config.cpp", lambda t: fix_high_config(fix_avail_config(fix_qmem_config(t))))
-patch_file("shuicast/BasicSettings.h", lambda t: fix_high_header(fix_avail_header(fix_qmem_header(t))))
-patch_file("shuicast/BasicSettings.cpp", lambda t: fix_high_cpp(fix_dropdown_width(fix_selendok_refresh(fix_avail_cpp(fix_qmem_dialog(fix_ogg_ui(fix_aac_ui(t))))))))
-patch_file("libshuicast/libshuicast.cpp", lambda t: fix_lc_label(fix_loaddll(fix_aacp(fix_ogg_default(fix_aac_quality(t))))))
-patch_file("shuicast/shuicast.rc", fix_unsorted_rc)
+# file -> fixes, applied in this order
+P.patch_all([
+    ("shuicast/Config.cpp", [fix_qmem_config, fix_avail_config, fix_high_config]),
+    ("shuicast/BasicSettings.h", [fix_qmem_header, fix_avail_header, fix_high_header]),
+    ("shuicast/BasicSettings.cpp", [
+        fix_aac_ui, fix_ogg_ui, fix_qmem_dialog, fix_avail_cpp, fix_selendok_refresh, fix_dropdown_width,
+        fix_high_cpp,
+    ]),
+    ("libshuicast/libshuicast.cpp", [fix_aac_quality, fix_ogg_default, fix_aacp, fix_loaddll, fix_lc_label]),
+    ("shuicast/shuicast.rc", [fix_unsorted_rc]),
+])
 print(TAG + ": done")

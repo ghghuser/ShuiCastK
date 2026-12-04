@@ -23,6 +23,7 @@ shc_06_fixes.py - 追加の修正 (ShuiCast)。05 の後に適用する
   19. 長い録音名   開けない長さの録音ファイル名は切って「~番号」を付ける
   20. WAV の最初   WAV の録音は、最初の音声を書く前にファイルを開く
   21. 切断         音声処理が終わるのを待ってから、エンコーダーと録音ファイルを後片付けする
+  22. 上書き防止   同じ名前の録音があれば「_2」「_3」を付ける
 
 使い方:  python tools/shc_06_fixes.py trunk
 冪等。アンカーが見つからなければエラーで停止。
@@ -765,9 +766,9 @@ static void acFitRecName(char *name, const char *dir, int number) {
 		}
 	}
 #endif
-	room = 259 - dirLen - 1 - 5;	/* separator and the longest extension (".flac") */
-	if (room > 250) {
-		room = 250;				/* one file name holds 255 bytes */
+	room = 259 - dirLen - 1 - 5 - 3;	/* separator, the longest extension (".flac") and "_99" */
+	if (room > 247) {
+		room = 247;				/* one file name holds 255 bytes */
 	}
 	if (len <= room || len < 7) {
 		return;
@@ -916,11 +917,88 @@ def fix_audiolock_h(t):
                     + m.group(1) + "int     HandleOutputFastBody         ( Limiters *limiter, int dataoffset );\n", "lock declarations")
 
 
+NEWNAME_CODE = r"""/* @TAG@: newname: never overwrite a recording. Create the file only if it does not exist yet, else try
+ * "<name>_2", "<name>_3" ... before the extension. path is updated to the name that was opened. */
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <errno.h>
+static FILE *acFopenNew(char *path, int size) {
+	char		cand[1100] = "";
+	const char	*dot = strrchr(path, '.');
+	int			stem;
+	int			n;
+
+	if (dot == NULL || strchr(dot, '\\') != NULL || strchr(dot, '/') != NULL) {
+		dot = path + strlen(path);
+	}
+	stem = (int) (dot - path);
+	for (n = 1; n <= 99; n++) {
+		FILE	*f;
+		int		fd;
+
+		if (n == 1) {
+			strncpy(cand, path, sizeof(cand) - 1);
+		}
+		else {
+			_snprintf(cand, sizeof(cand) - 1, "%.*s_%d%s", stem, path, n, dot);
+		}
+#ifdef _WIN32
+		fd = _open(cand, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+#else
+		fd = open(cand, O_WRONLY | O_CREAT | O_EXCL, 0666);
+#endif
+		if (fd < 0) {
+			if (errno != EEXIST) {
+				return NULL;
+			}
+			continue;
+		}
+#ifdef _WIN32
+		f = _fdopen(fd, "wb");
+		if (f == NULL) {
+			_close(fd);
+		}
+#else
+		f = fdopen(fd, "wb");
+		if (f == NULL) {
+			close(fd);
+		}
+#endif
+		if (f == NULL) {
+			remove(cand);
+			return NULL;
+		}
+		strncpy(path, cand, size - 1);
+		path[size - 1] = '\000';
+		return f;
+	}
+	return NULL;
+}
+
+"""
+
+
+# BE: 同じ名前の録音があれば「_2」「_3」を付けて、上書きしない
+def fix_newname(t):
+    mark = TAG + ": newname"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^void CEncoder::OpenArchiveFile \(\)\n",
+                 lambda m: NEWNAME_CODE.replace("@TAG@", TAG) + m.group(0), "newname helper")
+    return sub_once(t, r"m_SaveFilePtr = fopen\( outFilename, \"wb\" \);",
+                    lambda m: "m_SaveFilePtr = acFopenNew( outFilename, sizeof( outFilename ) );   // " + mark, "newname call")
+
+
 patch_file("shuicast/MainWindow.cpp", lambda t: fix_samedest(fix_timer(fix_retry(fix_record_ui(fix_copy_log(fix_copy_cpp(fix_list(fix_mount(fix_meter(t))))))))))
 patch_file("shuicast/MainWindow.h", fix_copy_h)
 patch_file("shuicast/resource.h", fix_copy_res)
 patch_file("shuicast/shuicast.rc", fix_copy_rc)
 patch_file("shuicast/BasicSettings.cpp", fix_comment)
-patch_file("libshuicast/libshuicast.cpp", lambda t: fix_audiolock(fix_wav_first(fix_fitname(fix_enc_limit(fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_ini_path(fix_release(fix_fifo(fix_cert(t)))))))))))))
+patch_file("libshuicast/libshuicast.cpp", lambda t: fix_newname(fix_audiolock(fix_wav_first(fix_fitname(fix_enc_limit(fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_ini_path(fix_release(fix_fifo(fix_cert(t))))))))))))))
 patch_file("libshuicast/libshuicast.h", lambda t: fix_audiolock_h(fix_shortrec_h(fix_record_h(t))))
 print(TAG + ": done")

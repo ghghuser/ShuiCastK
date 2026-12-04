@@ -19,6 +19,10 @@ shc_06_fixes.py - 追加の修正 (ShuiCast)。05 の後に適用する
   15. 再接続タイマー 下の Disconnect を押した後も、個別の接続は自動再接続する
   16. 短い録音の削除 サーバーに切られた時、録音が1秒未満ならそのファイルを削除する
   17. 接続の間隔 同じ接続先 (サーバー・ポート・マウント) は、前の接続から2秒空けてつなぐ
+  18. 台数の上限   cfg の NumEncoders を 0～10 に直して読み込む
+  19. 長い録音名   開けない長さの録音ファイル名は切って「~番号」を付ける
+  20. WAV の最初   WAV の録音は、最初の音声を書く前にファイルを開く
+  21. 切断         音声処理が終わるのを待ってから、エンコーダーと録音ファイルを後片付けする
 
 使い方:  python tools/shc_06_fixes.py trunk
 冪等。アンカーが見つからなければエラーで停止。
@@ -740,11 +744,183 @@ def fix_samedest(t):
 
 
 
+FITNAME_CODE = r"""/* @TAG@: fitname: a recording whose full path is longer than Windows accepts (259 bytes) cannot be opened.
+ * Cut the stream name part of "[date] name_hhmmss" and add "~<encoder number>", so that two encoders whose long
+ * names differ only in the cut part do not write to the same file. */
+static void acFitRecName(char *name, const char *dir, int number) {
+	char	tail[32] = "";
+	int		dirLen = (int) strlen(dir);
+	int		len = (int) strlen(name);
+	int		room;
+	int		keep;
+	int		p = 0;
+
+#ifdef WIN32
+	{
+		char	full[1100] = "";
+		DWORD	n = GetFullPathNameA(dir[0] != '\000' ? dir : ".", sizeof(full), full, NULL);
+
+		if (n > 0 && n < sizeof(full)) {
+			dirLen = (int) n;
+		}
+	}
+#endif
+	room = 259 - dirLen - 1 - 5;	/* separator and the longest extension (".flac") */
+	if (room > 250) {
+		room = 250;				/* one file name holds 255 bytes */
+	}
+	if (len <= room || len < 7) {
+		return;
+	}
+	_snprintf(tail, sizeof(tail) - 1, "~%d%s", number, name + len - 7);	/* the last 7 are "_hhmmss" */
+	keep = room - (int) strlen(tail);
+	if (keep < 12) {
+		return;					/* the folder itself is too long: let the open report the error */
+	}
+	while (p < len - 7) {
+		int step = 1;
+
+#ifdef WIN32
+		if (IsDBCSLeadByte((BYTE) name[p]) && name[p + 1] != '\000') {
+			step = 2;
+		}
+#endif
+		if (p + step > keep) {
+			break;
+		}
+		p += step;
+	}
+	strcpy(name + p, tail);
+}
+
+"""
+
+
+# AP: 長すぎる録音ファイル名は、開ける長さに切る
+def fix_fitname(t):
+    mark = TAG + ": fitname"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^void CEncoder::OpenArchiveFile \(\)\n",
+                 lambda m: FITNAME_CODE.replace("@TAG@", TAG) + m.group(0), "fitname helper")
+    return sub_once(t, r"(?m)^[ \t]*if \( m_SaveAsWAV \) strcat\( outputFile, \"\.wav\" \);\n",
+                    lambda m: "    acFitRecName( outputFile, m_SaveDirectory, encoderNumber );   // " + mark + "\n" + m.group(0), "fitname call")
+
+
+# BD: WAV の録音は、最初の音声を書く前にファイルを開く (HandleOutput と HandleOutputFast)
+def fix_wav_first(t):
+    mark = TAG + ": wavfirst"
+    if mark in t:
+        return t
+    return sub_n(t, r"(?m)^([ \t]*)if \( m_SaveFilePtr \)\n(?=[ \t]*\{\n[ \t]*if \( m_SaveAsWAV \)\n[ \t]*\{\n[ \t]*if\s*\(\s*sampleChannels)",
+                 lambda m: m.group(1) + "if ( m_SaveAsWAV && m_SaveDirectoryFlag && !m_SaveFilePtr ) OpenArchiveFile();   // " + mark +
+                 ": do not wait for the first encoded data\n" + m.group(0), "wav first", count=2)
+
+
+LOCK_CODE = r"""/* @TAG@: audiolock: one owner at a time for the encoder and its files: the audio thread while it encodes,
+ * or the thread that disconnects while it cleans up. The audio thread never waits (it skips the data), and
+ * the owner may take the lock again (a send error disconnects from inside the audio thread). */
+#ifdef _WIN32
+#ifndef PM_QS_SENDMESSAGE
+#define PM_QS_SENDMESSAGE (QS_SENDMESSAGE << 16)
+#endif
+static int audioTryLock(volatile long *owner, int *depth) {
+	long	me = (long) GetCurrentThreadId();
+
+	if (*owner != me && InterlockedCompareExchange(owner, me, 0) != 0) {
+		return 0;
+	}
+	(*depth)++;
+	return 1;
+}
+
+static void audioUnlock(volatile long *owner, int *depth) {
+	if (--(*depth) == 0) {
+		InterlockedExchange(owner, 0);
+	}
+}
+
+static void audioLockForDisconnect(volatile long *owner, int *depth, int *sock) {
+	DWORD	start = GetTickCount();
+	int		cut = 0;
+
+	while (!audioTryLock(owner, depth)) {
+		MSG		msg;
+
+		/* the audio thread updates the window with SendMessage: let those calls finish, or both would wait */
+		PeekMessage(&msg, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+		if (!cut && GetTickCount() - start >= 1000) {
+			/* a send is stuck: closing the socket makes it return */
+			int		s = *sock;
+
+			*sock = 0;
+			if (s) {
+				tlsc_close(s);
+			}
+			cut = 1;
+		}
+		Sleep(1);
+	}
+}
+#else
+static int audioTryLock(volatile long *owner, int *depth) { return 1; }
+static void audioUnlock(volatile long *owner, int *depth) { }
+static void audioLockForDisconnect(volatile long *owner, int *depth, int *sock) { }
+#endif
+
+"""
+
+
+# AU: 切断は、そのエンコーダーの音声処理が終わるのを待ってから後片付けする (alc と同じ作り)
+def fix_audiolock(t):
+    mark = TAG + ": audiolock"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^int CEncoder::DisconnectFromServer ?\(\)\n", lambda m: LOCK_CODE.replace("@TAG@", TAG) + m.group(0), "lock functions")
+    # wait for the audio thread without a time limit instead of 10 one-second sleeps
+    t = sub_once(t, r"(?m)^[ \t]*int retry = 10;\n[ \t]*while \( m_CurrentlyEncoding && retry-- \)\n(?s:.*?)SetServerStatus\( \"Disconnecting - encoder did not stop\" \);\n[ \t]*\}\n",
+                 lambda m: "    audioLockForDisconnect( &m_AudioOwner, &m_AudioDepth, &m_SCSocket );   // " + mark + "\n", "disconnect wait")
+    t = sub_once(t, r"(?m)^([ \t]*)CloseArchiveFile\(\);\n(?=[ \t]*return 1;\n\})",
+                 lambda m: m.group(0) + m.group(1) + "audioUnlock( &m_AudioOwner, &m_AudioDepth );   // " + mark + "\n", "disconnect unlock")
+    t = sub_once(t, r"(?m)^int CEncoder::TriggerDisconnect ?\(\)\n\{\n",
+                 lambda m: m.group(0) + "    if ( !m_IsConnected ) return 0;   // " + mark + ": already being disconnected\n", "trigger")
+    for name, args, call in (
+            ("HandleOutput", "float *samples, int nsamples, int nchannels, int in_samplerate, int asioChannel, int asioChannel2",
+             "samples, nsamples, nchannels, in_samplerate, asioChannel, asioChannel2"),
+            ("HandleOutputFast", "Limiters *limiter, int dataoffset", "limiter, dataoffset")):
+        wrapper = (
+            "// " + mark + "\n"
+            "int CEncoder::" + name + " ( " + args + " )\n"
+            "{\n"
+            "    int ret = 1;\n"
+            "    if ( !m_IsConnected || !audioTryLock( &m_AudioOwner, &m_AudioDepth ) ) return 1;\n"
+            "    if ( m_IsConnected ) ret = " + name + "Body( " + call + " );\n"
+            "    audioUnlock( &m_AudioOwner, &m_AudioDepth );\n"
+            "    return ret;\n"
+            "}\n\n"
+        )
+        t = sub_once(t, r"(?m)^int CEncoder::" + name + r" ?\([^\n]*\)\n(?=\{)",
+                     lambda m: wrapper + m.group(0).replace("CEncoder::" + name, "CEncoder::" + name + "Body"), name)
+    return t
+
+
+def fix_audiolock_h(t):
+    mark = TAG + ": audiolock"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(?m)^([ \t]*)unsigned long[ \t]+m_SaveTick[ \t]*=[^\n]*\n",
+                 lambda m: m.group(0) + m.group(1) + "volatile long         m_AudioOwner              = 0;   // " + mark + "\n"
+                 + m.group(1) + "int                   m_AudioDepth              = 0;\n", "lock members")
+    return sub_once(t, r"(?m)^([ \t]*)int[ \t]+HandleOutputFast[ \t]*\([^\n]*\n",
+                    lambda m: m.group(0) + m.group(1) + "int     HandleOutputBody             ( float *samples, int nsamples, int nchannels, int in_samplerate, int asioChannel, int asioChannel2 );   // " + mark + "\n"
+                    + m.group(1) + "int     HandleOutputFastBody         ( Limiters *limiter, int dataoffset );\n", "lock declarations")
+
+
 patch_file("shuicast/MainWindow.cpp", lambda t: fix_samedest(fix_timer(fix_retry(fix_record_ui(fix_copy_log(fix_copy_cpp(fix_list(fix_mount(fix_meter(t))))))))))
 patch_file("shuicast/MainWindow.h", fix_copy_h)
 patch_file("shuicast/resource.h", fix_copy_res)
 patch_file("shuicast/shuicast.rc", fix_copy_rc)
 patch_file("shuicast/BasicSettings.cpp", fix_comment)
-patch_file("libshuicast/libshuicast.cpp", lambda t: fix_enc_limit(fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_ini_path(fix_release(fix_fifo(fix_cert(t))))))))))
-patch_file("libshuicast/libshuicast.h", lambda t: fix_shortrec_h(fix_record_h(t)))
+patch_file("libshuicast/libshuicast.cpp", lambda t: fix_audiolock(fix_wav_first(fix_fitname(fix_enc_limit(fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_ini_path(fix_release(fix_fifo(fix_cert(t)))))))))))))
+patch_file("libshuicast/libshuicast.h", lambda t: fix_audiolock_h(fix_shortrec_h(fix_record_h(t))))
 print(TAG + ": done")

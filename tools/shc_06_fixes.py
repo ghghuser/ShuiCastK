@@ -994,11 +994,36 @@ def fix_newname(t):
                     lambda m: "m_SaveFilePtr = acFopenNew( outFilename, sizeof( outFilename ) );   // " + mark, "newname call")
 
 
+# FLAC: 送信失敗で切断する (BF) / 前の接続の残りデータを次の接続と録音に書かない (BG)
+def fix_flacsend(t):
+    mark = TAG + ": flacsend"
+    if mark in t:
+        return t
+    t = sub_once(t, r"(int sentbytes = encoder->SendToServer\( encoder->GetSCSocket\(\), \(char_t \*\)buffer, bytes, CODEC_TYPE \);)",
+                 lambda m: "if ( !encoder->IsCurrentFLAC( flacEncoder ) ) return FLAC__STREAM_ENCODER_WRITE_STATUS_OK;   // " + mark + ": the tail of the previous connection is dropped\n        " + m.group(1), "flac stale")
+    t = sub_once(t, r"encoder->SetFLACFailure\( \(sentbytes < 0\) \);",
+                 lambda m: "if ( sentbytes < 0 ) encoder->SetFLACFailure( true );   // " + mark + ": stays set until the next connection", "flac callback")
+    t = sub_once(t, r"FLAC__stream_encoder_finish\( m_FLACEncoder \);\s*FLAC__stream_encoder_delete\( m_FLACEncoder \);",
+                 lambda m: "FLAC__StreamEncoder *oldEncoder = m_FLACEncoder;\n            m_FLACEncoder = NULL;   // " + mark + "\n            FLAC__stream_encoder_finish( oldEncoder );\n            FLAC__stream_encoder_delete( oldEncoder );", "flac finish")
+    t = sub_once(t, r"FLAC__stream_encoder_set_ogg_serial_number\( m_FLACEncoder, rand\(\) \);",
+                 lambda m: m.group(0) + "\n        m_FLACFailure = false;   // " + mark, "flac reset")
+    return sub_once(t, r"sentbytes = m_FLACFailure \? 0 : 1;",
+                    lambda m: "sentbytes = m_FLACFailure ? -1 : 1;   // " + mark, "flac disconnect")
+
+
+def fix_flacsend_h(t):
+    mark = TAG + ": flacsend"
+    if mark in t:
+        return t
+    return sub_once(t, r"(?m)^([ \t]*)inline void SetFLACFailure \( const bool failure \)",
+                    lambda m: m.group(1) + "inline bool IsCurrentFLAC ( const void *e ) const { return e == (const void *)m_FLACEncoder; }   // " + mark + "\n" + m.group(0), "flac accessor")
+
+
 patch_file("shuicast/MainWindow.cpp", lambda t: fix_samedest(fix_timer(fix_retry(fix_record_ui(fix_copy_log(fix_copy_cpp(fix_list(fix_mount(fix_meter(t))))))))))
 patch_file("shuicast/MainWindow.h", fix_copy_h)
 patch_file("shuicast/resource.h", fix_copy_res)
 patch_file("shuicast/shuicast.rc", fix_copy_rc)
 patch_file("shuicast/BasicSettings.cpp", fix_comment)
-patch_file("libshuicast/libshuicast.cpp", lambda t: fix_newname(fix_audiolock(fix_wav_first(fix_fitname(fix_enc_limit(fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_ini_path(fix_release(fix_fifo(fix_cert(t))))))))))))))
-patch_file("libshuicast/libshuicast.h", lambda t: fix_audiolock_h(fix_shortrec_h(fix_record_h(t))))
+patch_file("libshuicast/libshuicast.cpp", lambda t: fix_flacsend(fix_newname(fix_audiolock(fix_wav_first(fix_fitname(fix_enc_limit(fix_wav_hdr(fix_shortrec(fix_reply(fix_record(fix_ini_path(fix_release(fix_fifo(fix_cert(t)))))))))))))))
+patch_file("libshuicast/libshuicast.h", lambda t: fix_flacsend_h(fix_audiolock_h(fix_shortrec_h(fix_record_h(t)))))
 print(TAG + ": done")

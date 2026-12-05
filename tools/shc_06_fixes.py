@@ -40,7 +40,7 @@ shc_06_fixes.py - 追加の修正と、接続中の固定 (ShuiCast)。05 の後
   [6. メーター・AAC・Ogg]
     * メーター     起動時、メーターの準備前に録音の音量を渡さない
     * AAC          一時バッファを広げ、上限を超えて書かない
-    * Ogg の品質   OK を押した時も 0〜10 を確認する。空・範囲外は 3 (OggVorbis を選んでいる時だけ)
+    * Quality      数値以外は標準値にする (画面と OK の時)。OggVorbis は 0〜10 で 3、AAC は 1 以上で 100
     * AAC+         削除時は DLL の解放前に部品を解放する。設定フォルダのパスが長くてもあふれない
 
 使い方:  python tools/shc_06_fixes.py trunk
@@ -1157,24 +1157,88 @@ def fix_ini_path(t):
     )
 
 
-# Ogg Vorbis の Quality は、OK を押した時も 0〜10 を確認する (空・範囲外は標準値の 3)
-def fix_oggrange(t):
-    mark = TAG + ": oggrange"
+# Quality は数値だけを受け付ける (画面の確認と OK の時)。OggVorbis は 0〜10 で標準 3、AAC は 1 以上で標準 100
+QUALNUM_CODE = r"""/* @M@: a Quality value must be a plain number (decimals and a sign are fine). Text, "5abc",
+ * full-width digits and the like are replaced by the standard value. */
+static bool acIsNumber(const char *s) {
+	char	*end = NULL;
+
+	if (s == NULL || s[strspn(s, "0123456789.+- ")] != '\000') {
+		return false;
+	}
+	strtod(s, &end);
+	if (end == s) {
+		return false;
+	}
+	while (*end == ' ') {
+		end++;
+	}
+	return *end == '\000';
+}
+
+"""
+
+QUALNUM_SCREEN = [
+    ('atoi( LPCSTR( aacQuality ) ) <= 0',
+     '!acIsNumber(LPCSTR( aacQuality )) || atoi( LPCSTR( aacQuality ) ) <= 0', 'screen AAC'),
+    ('oggQuality.IsEmpty() || atof( LPCSTR( oggQuality ) ) < 0',
+     'oggQuality.IsEmpty() || !acIsNumber(LPCSTR( oggQuality )) || atof( LPCSTR( oggQuality ) ) < 0', 'screen Ogg'),
+    ('(atoi( LPCSTR( m_QualityAAC ) ) > 0) ?',
+     '(acIsNumber(LPCSTR( m_QualityAAC )) && atoi( LPCSTR( m_QualityAAC ) ) > 0) ?', 'switch AAC'),
+    ('(!m_QualityOgg.IsEmpty() && ',
+     '(acIsNumber(LPCSTR( m_QualityOgg )) && !m_QualityOgg.IsEmpty() && ', 'switch Ogg'),
+]
+
+QUALNUM_MEMORY = [
+    ('!basicSettings->m_QualityOgg.IsEmpty() && ',
+     'acIsNumber(LPCSTR( basicSettings->m_QualityOgg )) && !basicSettings->m_QualityOgg.IsEmpty() && ', 'memory Ogg'),
+    ('atoi( LPCSTR( basicSettings->m_QualityAAC ) ) > 0',
+     'acIsNumber(LPCSTR( basicSettings->m_QualityAAC )) && atoi( LPCSTR( basicSettings->m_QualityAAC ) ) > 0', 'memory AAC'),
+]
+
+
+def fix_qualnum_bs(t):
+    mark = TAG + ": qualnum"
     if mark in t:
         return t
+    for old, new, what in QUALNUM_SCREEN:
+        t = sub_once(t, re.escape(old), lambda m: new, "BasicSettings.cpp " + what)
+    return sub_once(t, r"(?m)^void CBasicSettings::UpdateFieldsCore ?\(",
+                    lambda m: QUALNUM_CODE.replace("@M@", mark) + m.group(0), "BasicSettings.cpp number check")
 
-    def add(m):
+
+def fix_qualnum_config(t):
+    mark = TAG + ": qualnum"
+    if mark in t:
+        return t
+    for old, new, what in QUALNUM_MEMORY:
+        t = sub_once(t, re.escape(old), lambda m: new, "Config.cpp " + what)
+
+    def add_aac(m):
         i = m.group(1)
         return (m.group(0)
-                + i + "if (encoder->IsEncoderType( ENCODER_OGG )) {   /* " + mark + ": same rule as the screen */\n"
-                + i + "    const double q = atof(LPCSTR(basicSettings->m_Quality));\n"
-                + i + "    if (basicSettings->m_Quality.IsEmpty() || q < 0 || q > 10) {\n"
+                + i + "if (encoder->IsEncoderType( ENCODER_AAC )) {   /* " + mark + " */\n"
+                + i + "    if (!acIsNumber(LPCSTR(basicSettings->m_Quality)) || atoi(LPCSTR(basicSettings->m_Quality)) <= 0) {\n"
+                + i + "        acCopy(encoder->m_AACQuality, \"100\");\n"
+                + i + "    }\n"
+                + i + "}\n")
+
+    def add_ogg(m):
+        i = m.group(1)
+        return (m.group(0)
+                + i + "if (encoder->IsEncoderType( ENCODER_OGG )) {   /* " + mark + " */\n"
+                + i + "    if (!acIsNumber(LPCSTR(basicSettings->m_Quality)) || atof(LPCSTR(basicSettings->m_Quality)) < 0 || atof(LPCSTR(basicSettings->m_Quality)) > 10) {\n"
                 + i + "        acCopy(encoder->m_OggQuality, \"3\");\n"
                 + i + "    }\n"
                 + i + "}\n")
 
-    return sub_once(t, r"([ \t]*)if \( encoder->IsEncoderType\( ENCODER_OGG  \) \) acCopy\(encoder->m_OggQuality, LPCSTR\( basicSettings->m_Quality \)\);\n",
-                    add, "Config.cpp Ogg Quality range")
+    t = sub_once(t, r"([ \t]*)if \( encoder->IsEncoderType\( ENCODER_AAC  \) \) acCopy\(encoder->m_AACQuality, LPCSTR\( basicSettings->m_Quality \)\);\n", add_aac, "Config.cpp AAC Quality")
+    # MP3 shares the Ogg value (the field is greyed out): keep the saved one if it is not a number
+    t = sub_once(t, r"if \( encoder->IsEncoderType\( ENCODER_LAME \) \)(?= acCopy\(encoder->m_OggQuality, LPCSTR\( basicSettings->m_Quality \)\);)",
+                 lambda m: "if ( encoder->IsEncoderType( ENCODER_LAME ) && acIsNumber( LPCSTR( basicSettings->m_Quality ) ) )", "Config.cpp MP3 Quality")
+    t = sub_once(t, r"([ \t]*)if \( encoder->IsEncoderType\( ENCODER_OGG  \) \) acCopy\(encoder->m_OggQuality, LPCSTR\( basicSettings->m_Quality \)\);\n", add_ogg, "Config.cpp Ogg Quality")
+    return sub_once(t, r"(?m)^void CConfig::DialogToGlobals ?\(",
+                    lambda m: QUALNUM_CODE.replace("@M@", mark) + m.group(0), "Config.cpp number check")
 
 
 # file -> fixes, applied in this order
@@ -1186,7 +1250,7 @@ P.patch_all([
     ("shuicast/MainWindow.h", [fix_copy_h]),
     ("shuicast/resource.h", [fix_copy_res]),
     ("shuicast/shuicast.rc", [fix_copy_rc]),
-    ("shuicast/BasicSettings.cpp", [fix_comment, fix_conn_bs_cpp]),
+    ("shuicast/BasicSettings.cpp", [fix_comment, fix_conn_bs_cpp, fix_qualnum_bs]),
     ("libshuicast/libshuicast.cpp", [
         fix_fifo, fix_release, fix_ini_path, fix_record, fix_reply, fix_shortrec, fix_wav_hdr,
         fix_enc_limit, fix_fitname, fix_wav_first, fix_audiolock, fix_newname, fix_flacsend,
@@ -1195,7 +1259,7 @@ P.patch_all([
     ("shuicast/BasicSettings.h", [fix_conn_bs_h]),
     ("shuicast/AdvancedSettings.h", [fix_conn_adv_h]),
     ("shuicast/AdvancedSettings.cpp", [fix_conn_adv_cpp]),
-    ("shuicast/Config.cpp", [fix_conn_config, fix_oggrange]),
+    ("shuicast/Config.cpp", [fix_conn_config, fix_qualnum_config]),
 ])
 
 print(TAG + ": done")

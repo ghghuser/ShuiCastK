@@ -37,9 +37,10 @@ shc_06_fixes.py - 追加の修正と、接続中の固定 (ShuiCast)。05 の後
     * コピー       右クリックメニュー Copy でエンコーダー設定を複製する
     * 台数の上限   cfg の NumEncoders を 0～10 に直して読み込む
 
-  [6. メーターと AAC]
+  [6. メーター・AAC・Ogg]
     * メーター     起動時、メーターの準備前に録音の音量を渡さない
     * AAC          一時バッファを広げ、上限を超えて書かない
+    * Ogg の品質   OK を押した時も 0〜10 を確認する。空・範囲外は 3 (OggVorbis を選んでいる時だけ)
     * AAC+         削除時は DLL の解放前に部品を解放する。設定フォルダのパスが長くてもあふれない
 
 使い方:  python tools/shc_06_fixes.py trunk
@@ -1094,7 +1095,7 @@ def fix_enc_limit(t):
 
 
 # ----------------------------------------------------------------------
-# 6. Level meter and AAC
+# 6. Level meter, AAC and Ogg
 # ----------------------------------------------------------------------
 
 # メーターの準備ができるまで、録音の音量をメーターに渡さない
@@ -1156,6 +1157,26 @@ def fix_ini_path(t):
     )
 
 
+# Ogg Vorbis の Quality は、OK を押した時も 0〜10 を確認する (空・範囲外は標準値の 3)
+def fix_oggrange(t):
+    mark = TAG + ": oggrange"
+    if mark in t:
+        return t
+
+    def add(m):
+        i = m.group(1)
+        return (m.group(0)
+                + i + "if (encoder->IsEncoderType( ENCODER_OGG )) {   /* " + mark + ": same rule as the screen */\n"
+                + i + "    const double q = atof(LPCSTR(basicSettings->m_Quality));\n"
+                + i + "    if (basicSettings->m_Quality.IsEmpty() || q < 0 || q > 10) {\n"
+                + i + "        acCopy(encoder->m_OggQuality, \"3\");\n"
+                + i + "    }\n"
+                + i + "}\n")
+
+    return sub_once(t, r"([ \t]*)if \( encoder->IsEncoderType\( ENCODER_OGG  \) \) acCopy\(encoder->m_OggQuality, LPCSTR\( basicSettings->m_Quality \)\);\n",
+                    add, "Config.cpp Ogg Quality range")
+
+
 # file -> fixes, applied in this order
 P.patch_all([
     ("shuicast/MainWindow.cpp", [
@@ -1174,7 +1195,7 @@ P.patch_all([
     ("shuicast/BasicSettings.h", [fix_conn_bs_h]),
     ("shuicast/AdvancedSettings.h", [fix_conn_adv_h]),
     ("shuicast/AdvancedSettings.cpp", [fix_conn_adv_cpp]),
-    ("shuicast/Config.cpp", [fix_conn_config]),
+    ("shuicast/Config.cpp", [fix_conn_config, fix_oggrange]),
 ])
 
 print(TAG + ": done")

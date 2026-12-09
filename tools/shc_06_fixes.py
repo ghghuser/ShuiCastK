@@ -11,6 +11,7 @@ shc_06_fixes.py - 追加の修正と、接続中の固定 (ShuiCast)。05 の後
     * 再接続タイマー 下の Disconnect を押した後も、個別の接続は自動再接続する
     * 接続の間隔   同じ接続先 (サーバー・ポート・マウント) は、前の接続から2秒空けてつなぐ
     * FLAC        送信に失敗したら切断する。前の接続の残りデータは次の接続と録音に書かない
+    * 曲名        固定した曲名と、ファイルから読む曲名は、起動直後の最初の接続でも送る
 
   [2. 接続中に編集できる項目]
     * Comment は接続中も編集できる (配信には送らない)
@@ -1241,11 +1242,31 @@ def fix_qualnum_config(t):
                     lambda m: QUALNUM_CODE.replace("@M@", mark) + m.group(0), "Config.cpp number check")
 
 
+# 起動直後の最初の接続でも、曲名を送る (最初のタイマーを待たない)
+def fix_metastart(t):
+    mark = TAG + ": metastart"
+    if mark in t:
+        return t
+    return sub_once(
+        t,
+        r"(?m)^([ \t]*)metadataTimerId = SetTimer\( 4, metadataInterval, \(TIMERPROC\)MetadataTimer \);\n(?=\s*SetTimer\( 5)",
+        lambda m: m.group(0)
+        + m.group(1) + "/* " + mark + ": set the title now, not when the first timer fires (60 seconds by default) */\n"
+        + m.group(1) + "if (gMain.GetLockedMetadataFlag()) {\n"
+        + m.group(1) + "    setMetadata( (char *)gMain.GetLockedMetadata() );\n"
+        + m.group(1) + "}\n"
+        + m.group(1) + "else if (!strcmp(gMain.externalMetadata, \"FILE\")) {\n"
+        + m.group(1) + "    MetadataTimer(NULL, 0, 4, 0);\n"
+        + m.group(1) + "}\n",
+        "metadata at startup",
+    )
+
+
 # file -> fixes, applied in this order
 P.patch_all([
     ("shuicast/MainWindow.cpp", [
         fix_meter, fix_mount, fix_list, fix_copy_cpp, fix_copy_log, fix_record_ui, fix_retry, fix_timer,
-        fix_samedest, fix_conn_main,
+        fix_samedest, fix_conn_main, fix_metastart,
     ]),
     ("shuicast/MainWindow.h", [fix_copy_h]),
     ("shuicast/resource.h", [fix_copy_res]),

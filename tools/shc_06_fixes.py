@@ -1326,7 +1326,16 @@ def fix_manual_main(t):
         return t
     t = sub_once(t, r"(?m)^([ \t]*)gMain\.SetLockedMetadataFlag\( editMetadata->m_LockMetadata \);\n",
                  lambda m: m.group(1) + "gMain.SetLockedMetadataFlag( (editMetadata->m_UseManual && editMetadata->m_LockMetadata) ? 1 : 0 );   /* " + mark + ": off = no manual title */\n"
-                 + m.group(1) + "gMain.SetManualUse( editMetadata->m_UseManual ? 1 : 0 );\n", "manual flag")
+                 + m.group(1) + "int manualWas = gMain.GetManualUse();\n"
+                 + m.group(1) + "gMain.SetManualUse( editMetadata->m_UseManual ? 1 : 0 );\n"
+                 + m.group(1) + "if ( manualWas && !gMain.GetManualUse() )   /* manual turned off: clear the title that was sent */\n"
+                 + m.group(1) + "{\n"
+                 + m.group(1) + "    for ( int i = 0; i < gMain.GetNumEncoders(); i++ )\n"
+                 + m.group(1) + "    {\n"
+                 + m.group(1) + "        gEncoders[i]->SetCurrentSongTitle( (char *)\"\" );\n"
+                 + m.group(1) + "    }\n"
+                 + m.group(1) + "    SetDlgItemText( IDC_METADATA, \"\" );\n"
+                 + m.group(1) + "}\n", "manual flag")
     t = sub_once(t, r"(?m)^([ \t]*)if \( strlen\( \(char \*\)LPCSTR\( pConfig->m_Metadata \) \) > 0 \)\n",
                  lambda m: m.group(1) + "if ( pConfig->m_UseManual && strlen( (char *)LPCSTR( pConfig->m_Metadata ) ) > 0 )\n", "manual set")
     return sub_once(t, r"(?m)^([ \t]*)editMetadata->m_LockMetadata = gMain\.GetLockedMetadataFlag\(\);\n",

@@ -13,6 +13,11 @@ on:
 permissions:
   contents: read
 
+# A newer push on the same branch or tag cancels the build that is still running
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: windows-2022

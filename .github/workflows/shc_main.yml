@@ -46,6 +46,9 @@ jobs:
       - name: Apply patch 6 - extra fixes and lock while connected
         run: python tools/shc_06_fixes.py trunk
 
+      - name: Apply patch 7 - crash.log (write the cause to crash.log when the program crashes)
+        run: python tools/shc_07_crashlog.py trunk
+
       - name: Patch sources for modern toolchain
         working-directory: trunk/shuicast
         shell: pwsh
@@ -69,6 +72,7 @@ jobs:
         working-directory: trunk/shuicast
         env:
           CL: /DHAVE_STRUCT_TIMESPEC
+          LINK: /MAP
         run: >
           msbuild shuicast_standalone.vcxproj
           /p:Configuration=Release
@@ -98,16 +102,32 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+      - name: Collect link map (used to find the cause from crash.log)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path mapdist | Out-Null
+          $m = Get-ChildItem trunk -Recurse -Filter shuicast.map | Select-Object -First 1
+          if ($m) { Copy-Item $m.FullName mapdist/; Write-Host "map: $($m.FullName)" } else { Write-Host 'map file not found' }
+
+      - uses: actions/upload-artifact@v6
+        continue-on-error: true
+        with:
+          name: shuicast-standalone-map
+          path: mapdist/
+          if-no-files-found: ignore
+
       - name: Keep only the latest 2 artifacts
         continue-on-error: true
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $name = 'shuicast-standalone-bundle'
-          $json = gh api "repos/${{ github.repository }}/actions/artifacts?name=$name&per_page=100" | ConvertFrom-Json
-          $old = $json.artifacts | Where-Object { -not $_.expired } | Sort-Object created_at -Descending | Select-Object -Skip 2
-          foreach ($a in $old) {
-            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$($a.id)"
-            Write-Host "deleted artifact $($a.id) ($($a.created_at))"
+          foreach ($name in @('shuicast-standalone-bundle', 'shuicast-standalone-map')) {
+            $json = gh api "repos/${{ github.repository }}/actions/artifacts?name=$name&per_page=100" | ConvertFrom-Json
+            $old = $json.artifacts | Where-Object { -not $_.expired } | Sort-Object created_at -Descending | Select-Object -Skip 2
+            foreach ($a in $old) {
+              gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$($a.id)"
+              Write-Host "deleted artifact $($a.id) ($($a.created_at))"
+            }
           }
